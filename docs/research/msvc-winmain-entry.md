@@ -138,7 +138,7 @@ Zig 0.17의 `std.Io.File.stdout()` 은 호출할 때마다 `peb().ProcessParamet
 
 | 실행 방식 | attach 전 stdout | 결과 |
 | --- | --- | --- |
-| bash 파이프 (`probe | cat`) | 파이프 핸들 | 출력됨, 종료 코드 전달됨 |
+| bash 파이프 (`probe \| cat`) | 파이프 핸들 | 출력됨, 종료 코드 전달됨 |
 | 파일 리디렉션 (`> out.txt`) | 파일 핸들 | 출력됨 |
 | 새 콘솔 창의 cmd 배치, attach 없음 | `NULL` | **출력 안 됨** (쓰기 오류) |
 | 새 콘솔 창의 cmd 배치, `AttachConsole(ATTACH_PARENT_PROCESS)` + `CreateFileW("CONOUT$")` + `SetStdHandle` | `NULL` → `CONOUT$` | 출력됨, `GetConsoleMode` 성공(=tty), cmd의 `%ERRORLEVEL%` 이 7로 전달됨 |
