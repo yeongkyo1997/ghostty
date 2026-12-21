@@ -752,6 +752,7 @@ pub const InitialSize = extern struct {
         ),
 
         .none => void,
+        .win32 => void,
     };
 };
 

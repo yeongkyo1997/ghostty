@@ -4957,6 +4957,7 @@ pub fn finalize(self: *Config) !void {
     // Apprt-specific defaults
     switch (build_config.app_runtime) {
         .none => {},
+        .win32 => {},
         .gtk => {
             switch (self.@"gtk-single-instance") {
                 .true, .false => {},
@@ -9435,6 +9436,7 @@ pub const GtkTitlebarStyle = enum(c_int) {
         ),
 
         .none => void,
+        .win32 => void,
     };
 };
 
@@ -10163,6 +10165,7 @@ pub const WindowDecoration = enum(c_int) {
         ),
 
         .none => void,
+        .win32 => void,
     };
 
     pub fn parseCLI(input_: ?[]const u8) !WindowDecoration {

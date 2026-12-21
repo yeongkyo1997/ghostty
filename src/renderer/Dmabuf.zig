@@ -9,6 +9,11 @@
 //! implementations.
 pub const Dmabuf = @This();
 pub const std = @import("std");
+const builtin = @import("builtin");
+
+/// DMABUF fds are Linux file descriptors. std.posix.fd_t is a HANDLE on
+/// Windows, so spell the type out; DMABUFs are never created there.
+const Fd = c_int;
 
 /// The maximum number of planes in a DMABUF that we support.
 /// This matches the maximum found in apprts such as GTK.
@@ -41,7 +46,7 @@ pub const Planes = struct {
     count: u8,
 
     /// File descriptor for each plane.
-    fds: [max_planes]std.posix.fd_t = @splat(-1),
+    fds: [max_planes]Fd = @splat(-1),
 
     /// Offset into the DMABUF where each plane starts, in bytes.
     offsets: [max_planes]c_int = @splat(0),
@@ -52,7 +57,7 @@ pub const Planes = struct {
     /// Close all valid fds.
     pub fn deinit(self: Planes) void {
         for (self.fds[0..self.count]) |fd| {
-            if (fd >= 0) _ = std.posix.system.close(fd);
+            if (fd >= 0) closeFd(fd);
         }
     }
 
@@ -63,12 +68,17 @@ pub const Planes = struct {
         var n_valid: usize = 0;
         while (n_valid < self.count) : (n_valid += 1) {
             if (self.fds[n_valid] < 0) {
-                for (self.fds[0..n_valid]) |bad| _ = std.posix.system.close(bad);
+                for (self.fds[0..n_valid]) |bad| closeFd(bad);
                 return error.BadDmabuf;
             }
         }
     }
 };
+
+fn closeFd(fd: Fd) void {
+    if (comptime builtin.os.tag == .windows) unreachable;
+    _ = std.posix.system.close(fd);
+}
 
 pub fn deinit(self: Dmabuf) void {
     self.planes.deinit();
