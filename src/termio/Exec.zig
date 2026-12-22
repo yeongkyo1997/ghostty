@@ -2465,6 +2465,55 @@ test "init frees the env when it fails" {
     }
 }
 
+/// A thread for things that may hang, so that a hang fails the test instead of
+/// blocking the whole run.
+const TestThread = struct {
+    /// This is far more than needed so that only a hang exceeds it.
+    const timeout_ms = 15 * std.time.ms_per_s;
+
+    thr: std.Thread,
+    finished: std.Io.Event,
+
+    fn spawn(comptime f: anytype, args: anytype) !*TestThread {
+        const main = struct {
+            fn main(t: *TestThread, a: @TypeOf(args)) void {
+                @call(.auto, f, a);
+                t.finished.set(std.testing.io);
+            }
+        }.main;
+
+        const self = try std.testing.allocator.create(TestThread);
+        errdefer std.testing.allocator.destroy(self);
+        self.finished = .unset;
+        self.thr = try .spawn(.{}, main, .{ self, args });
+        return self;
+    }
+
+    /// Wait for the thread to finish. If it hangs then this fails and leaves
+    /// the thread, and everything it uses, behind.
+    fn join(self: *TestThread) !void {
+        const deadline: std.Io.Timeout = (std.Io.Timeout{ .duration = .{
+            .raw = .fromMilliseconds(timeout_ms),
+            .clock = .awake,
+        } }).toDeadline(std.testing.io);
+        while (!self.finished.isSet()) {
+            self.finished.waitTimeout(std.testing.io, deadline) catch |err| switch (err) {
+                // This is also returned for spurious wakeups.
+                error.Timeout => if (deadline.toDurationFromNow(std.testing.io).?.raw.toMilliseconds() <= 0)
+                    return error.Hang,
+                else => return err,
+            };
+        }
+        self.thr.join();
+        std.testing.allocator.destroy(self);
+    }
+
+    fn run(comptime f: anytype, args: anytype) !void {
+        const self = try spawn(f, args);
+        try self.join();
+    }
+};
+
 /// A termio running a real command in a real ConPTY, without a window or a
 /// renderer, for the tests that open and close it. It is opened and closed
 /// with the same threads and messages as a surface.
@@ -2472,9 +2521,7 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
     const Surface = @import("../Surface.zig");
     const App = @import("../App.zig");
 
-    /// How long anything that must finish may take. This is far more than
-    /// needed so that only a hang exceeds it.
-    const timeout_ms = 15 * std.time.ms_per_s;
+    const timeout_ms = TestThread.timeout_ms;
 
     alloc: Allocator,
     config: configpkg.Config,
@@ -2488,9 +2535,8 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
     io: termio.Termio,
     io_thread: termio.Thread,
 
-    /// The thread the test started, and the event set when it finishes.
-    thr: ?std.Thread,
-    finished: std.Io.Event,
+    /// Runs io_thread. Only set by open.
+    thr: *TestThread,
 
     fn create(command: [:0]const u8) !*TestTermio {
         const alloc = std.testing.allocator;
@@ -2498,8 +2544,6 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
         const self = try alloc.create(TestTermio);
         errdefer alloc.destroy(self);
         self.alloc = alloc;
-        self.thr = null;
-        self.finished = .unset;
         self.rt_app = .{};
         self.renderer_mutex = .init;
 
@@ -2559,7 +2603,7 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
         return self;
     }
 
-    /// Only valid once the started thread, if any, has finished.
+    /// No thread may be using this anymore.
     fn destroy(self: *TestTermio) void {
         const alloc = self.alloc;
         self.io.deinit();
@@ -2571,39 +2615,10 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
         alloc.destroy(self);
     }
 
-    /// Run a function in a thread that waitFinished can wait for.
-    fn spawn(self: *TestTermio, comptime f: anytype, args: anytype) !void {
-        const main = struct {
-            fn main(t: *TestTermio, a: @TypeOf(args)) void {
-                @call(.auto, f, a);
-                t.finished.set(std.testing.io);
-            }
-        }.main;
-        self.thr = try std.Thread.spawn(.{}, main, .{ self, args });
-    }
-
-    /// Wait for the spawned thread to finish. If it hangs then this fails
-    /// and leaves the thread, and everything it uses, behind.
-    fn waitFinished(self: *TestTermio) !void {
-        const deadline: std.Io.Timeout = (std.Io.Timeout{ .duration = .{
-            .raw = .fromMilliseconds(timeout_ms),
-            .clock = .awake,
-        } }).toDeadline(std.testing.io);
-        while (!self.finished.isSet()) {
-            self.finished.waitTimeout(std.testing.io, deadline) catch |err| switch (err) {
-                error.Timeout => if (deadline.toDurationFromNow(std.testing.io).?.raw.toMilliseconds() <= 0)
-                    return error.ReadThreadHang,
-                else => return err,
-            };
-        }
-        self.thr.?.join();
-        self.thr = null;
-    }
-
     fn open(command: [:0]const u8) !*TestTermio {
         const self = try create(command);
         errdefer self.destroy();
-        try self.spawn(termio.Thread.threadMain, .{ &self.io_thread, &self.io });
+        self.thr = try .spawn(termio.Thread.threadMain, .{ &self.io_thread, &self.io });
         return self;
     }
 
@@ -2613,8 +2628,8 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
 
     fn close(self: *TestTermio) !void {
         try self.requestClose();
-        try self.waitFinished();
-        self.destroy();
+        try self.thr.join();
+        try TestThread.run(destroy, .{self});
     }
 
     /// Wait until the screen contains the given text.
@@ -2665,7 +2680,8 @@ test "windows: closes while output is flooding" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
 
     const t: *TestTermio = try .open("cmd.exe /c dir /s C:\\Windows");
-    try t.waitForText("Directory");
+    // The rest of the output depends on the language of Windows.
+    try t.waitForText(":\\Windows");
 
     // Close while the read thread is held up processing output, so that it
     // has no read in progress that could be interrupted.
@@ -2697,21 +2713,24 @@ test "windows: read thread ends when the pty is closed first" {
 
     // This is never signaled, so only the closed pty can end the thread.
     const quit = kernel32.CreateEventW(null, windows.TRUE, windows.FALSE, null).?;
-    try t.spawn(ReadThread.threadMainWindows, .{ fds.read, &t.io, quit });
+    const read_thread: *TestThread = try .spawn(
+        ReadThread.threadMainWindows,
+        .{ fds.read, &t.io, quit },
+    );
     try t.waitForText(">");
 
-    subprocess.stop();
+    try TestThread.run(Subprocess.stop, .{subprocess});
     const pty = subprocess.pty.?;
     subprocess.pty = null;
     _ = kernel32.CloseHandle(pty.in_pipe_pty);
     _ = kernel32.CloseHandle(pty.out_pipe_pty);
-    kernel32.ClosePseudoConsole(pty.pseudo_console);
-    try t.waitFinished();
+    try TestThread.run(kernel32.ClosePseudoConsole, .{pty.pseudo_console});
+    try read_thread.join();
 
     _ = kernel32.CloseHandle(pty.in_pipe);
     _ = kernel32.CloseHandle(pty.out_pipe);
     _ = kernel32.CloseHandle(quit);
-    t.destroy();
+    try TestThread.run(TestTermio.destroy, .{t});
 }
 
 test "windows: opening and closing repeatedly doesn't leak handles" {

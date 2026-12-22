@@ -340,11 +340,24 @@ const WindowsPty = struct {
 
     pub const OpenError = error{Unexpected};
 
-    /// Write a pipe name that nothing in this process has used yet.
-    fn nextPipePath(buf_w: *[128]u16) [:0]const u16 {
-        var buf: [128]u8 = undefined;
+    /// Create a pipe where our end is overlapped. The end for the pseudo
+    /// console is synchronous, which it requires.
+    ///
+    /// These are named pipes since anonymous pipes created with CreatePipe
+    /// do not support overlapped operations. The IOCP backend of libxev only
+    /// uses overlapped operations on files, and the read thread needs them
+    /// to also wait for its quit signal.
+    ///
+    /// It would be ideal to use CreatePipe here, so that our pipe isn't
+    /// visible to any other processes.
+    fn openPipe(direction: enum { in, out }) OpenError!struct {
+        ours: windows.HANDLE,
+        pty: windows.HANDLE,
+    } {
+        var path_buf: [128]u8 = undefined;
+        var path_buf_w: [128]u16 = undefined;
         const path = std.mem.printSentinel(
-            &buf,
+            &path_buf,
             "\\\\.\\pipe\\LOCAL\\ghostty-pty-{d}-{d}",
             .{
                 windows.GetCurrentProcessId(),
@@ -352,108 +365,76 @@ const WindowsPty = struct {
             },
             0,
         ) catch unreachable;
+        const path_w_len = std.unicode.utf8ToUtf16Le(
+            &path_buf_w,
+            path,
+        ) catch unreachable;
+        path_buf_w[path_w_len] = 0;
+        const path_w = path_buf_w[0..path_w_len :0];
 
-        const len = std.unicode.utf8ToUtf16Le(buf_w, path) catch unreachable;
-        buf_w[len] = 0;
-        return buf_w[0..len :0];
+        var security_attributes = windows.SECURITY_ATTRIBUTES{
+            .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
+            .bInheritHandle = windows.FALSE,
+            .lpSecurityDescriptor = null,
+        };
+
+        const our_access: windows.DWORD, const pty_access: windows.DWORD = switch (direction) {
+            .in => .{ windows.PIPE_ACCESS_OUTBOUND, windows.GENERIC_READ },
+            .out => .{ windows.PIPE_ACCESS_INBOUND, windows.GENERIC_WRITE },
+        };
+
+        const ours = windows.exp.kernel32.CreateNamedPipeW(
+            path_w.ptr,
+            our_access |
+                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
+                windows.FILE_FLAG_OVERLAPPED,
+            windows.PIPE_TYPE_BYTE,
+            1,
+            4096,
+            4096,
+            0,
+            &security_attributes,
+        );
+        if (ours == windows.INVALID_HANDLE_VALUE) {
+            return windows.unexpectedError(windows.GetLastError());
+        }
+        errdefer _ = windows.exp.kernel32.CloseHandle(ours);
+
+        const theirs = windows.exp.kernel32.CreateFileW(
+            path_w.ptr,
+            pty_access,
+            0,
+            &security_attributes,
+            windows.OPEN_EXISTING,
+            windows.FILE_ATTRIBUTE_NORMAL,
+            null,
+        );
+        if (theirs == windows.INVALID_HANDLE_VALUE) {
+            return windows.unexpectedError(windows.GetLastError());
+        }
+
+        return .{ .ours = ours, .pty = theirs };
     }
 
     /// Open a new PTY with the given initial size.
     pub fn open(size: winsize) OpenError!Pty {
         var pty: Pty = undefined;
 
-        var in_path_buf: [128]u16 = undefined;
-        const in_path = nextPipePath(&in_path_buf);
-
-        const security_attributes = windows.SECURITY_ATTRIBUTES{
-            .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
-            .bInheritHandle = windows.FALSE,
-            .lpSecurityDescriptor = null,
-        };
-
-        pty.in_pipe = windows.exp.kernel32.CreateNamedPipeW(
-            in_path.ptr,
-            windows.PIPE_ACCESS_OUTBOUND |
-                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
-                windows.FILE_FLAG_OVERLAPPED,
-            windows.PIPE_TYPE_BYTE,
-            1,
-            4096,
-            4096,
-            0,
-            &security_attributes,
-        );
-        if (pty.in_pipe == windows.INVALID_HANDLE_VALUE) {
-            return windows.unexpectedError(windows.GetLastError());
+        const in = try openPipe(.in);
+        pty.in_pipe = in.ours;
+        pty.in_pipe_pty = in.pty;
+        errdefer {
+            _ = windows.exp.kernel32.CloseHandle(pty.in_pipe);
+            _ = windows.exp.kernel32.CloseHandle(pty.in_pipe_pty);
         }
-        errdefer _ = windows.exp.kernel32.CloseHandle(pty.in_pipe);
 
-        var security_attributes_read = security_attributes;
-        pty.in_pipe_pty = windows.exp.kernel32.CreateFileW(
-            in_path.ptr,
-            windows.GENERIC_READ,
-            0,
-            &security_attributes_read,
-            windows.OPEN_EXISTING,
-            windows.FILE_ATTRIBUTE_NORMAL,
-            null,
-        );
-        if (pty.in_pipe_pty == windows.INVALID_HANDLE_VALUE) {
-            return windows.unexpectedError(windows.GetLastError());
+        const out = try openPipe(.out);
+        pty.out_pipe = out.ours;
+        pty.out_pipe_pty = out.pty;
+        errdefer {
+            _ = windows.exp.kernel32.CloseHandle(pty.out_pipe);
+            _ = windows.exp.kernel32.CloseHandle(pty.out_pipe_pty);
         }
-        errdefer _ = windows.exp.kernel32.CloseHandle(pty.in_pipe_pty);
-
-        // The in_pipe needs to be created as a named pipe, since anonymous
-        // pipes created with CreatePipe do not support overlapped operations,
-        // and the IOCP backend of libxev only uses overlapped operations on files.
-        //
-        // It would be ideal to use CreatePipe here, so that our pipe isn't
-        // visible to any other processes.
-
-        // if (windows.exp.kernel32.CreatePipe(&pty.in_pipe_pty, &pty.in_pipe, null, 0) == 0) {
-        //     return windows.unexpectedError(windows.kernel32.GetLastError());
-        // }
-        // errdefer {
-        //     _ = windows.CloseHandle(pty.in_pipe_pty);
-        //     _ = windows.CloseHandle(pty.in_pipe);
-        // }
-
-        // The out_pipe is a named pipe for the same reason: the read thread
-        // uses overlapped reads so that it can also wait for its quit signal.
-        // The pseudo console requires a synchronous handle for its end.
-        var out_path_buf: [128]u16 = undefined;
-        const out_path = nextPipePath(&out_path_buf);
-        pty.out_pipe = windows.exp.kernel32.CreateNamedPipeW(
-            out_path.ptr,
-            windows.PIPE_ACCESS_INBOUND |
-                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
-                windows.FILE_FLAG_OVERLAPPED,
-            windows.PIPE_TYPE_BYTE,
-            1,
-            4096,
-            4096,
-            0,
-            &security_attributes,
-        );
-        if (pty.out_pipe == windows.INVALID_HANDLE_VALUE) {
-            return windows.unexpectedError(windows.GetLastError());
-        }
-        errdefer _ = windows.exp.kernel32.CloseHandle(pty.out_pipe);
-
-        var security_attributes_write = security_attributes;
-        pty.out_pipe_pty = windows.exp.kernel32.CreateFileW(
-            out_path.ptr,
-            windows.GENERIC_WRITE,
-            0,
-            &security_attributes_write,
-            windows.OPEN_EXISTING,
-            windows.FILE_ATTRIBUTE_NORMAL,
-            null,
-        );
-        if (pty.out_pipe_pty == windows.INVALID_HANDLE_VALUE) {
-            return windows.unexpectedError(windows.GetLastError());
-        }
-        errdefer _ = windows.exp.kernel32.CloseHandle(pty.out_pipe_pty);
 
         const SetHandleInformation = struct {
             fn f(hObject: windows.HANDLE) !void {
