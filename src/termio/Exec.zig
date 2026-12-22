@@ -2544,7 +2544,11 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
         const self = try alloc.create(TestTermio);
         errdefer alloc.destroy(self);
         self.alloc = alloc;
-        self.rt_app = .{};
+        self.rt_app = switch (build_config.app_runtime) {
+            // Only used to wake it up, which does nothing without a window.
+            .win32 => .{ .core_app = undefined, .config = undefined },
+            else => .{},
+        };
         self.renderer_mutex = .init;
 
         // Messages only carry the id of the surface.

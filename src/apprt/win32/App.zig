@@ -7,13 +7,28 @@ const apprt = @import("../../apprt.zig");
 const configpkg = @import("../../config.zig");
 const Config = configpkg.Config;
 const CoreApp = @import("../../App.zig");
+const windows = @import("../../os/main.zig").windows;
+const user32 = windows.exp.user32;
 const Surface = @import("Surface.zig");
+
+const log = std.log.scoped(.win32);
+
+/// Posted to the window to run a tick of the core app.
+pub const WM_WAKEUP = windows.WM_APP;
 
 core_app: *CoreApp,
 
 /// The app configuration. The core reads this directly for app-scoped
 /// keybindings.
 config: Config,
+
+/// The window that receives our wakeups. Only written while no other thread
+/// can call `wakeup`.
+hwnd: ?windows.HWND = null,
+
+/// True while a wakeup is posted but not handled, so that a flood of them
+/// doesn't fill the message queue and starve input and painting.
+wakeup_pending: std.atomic.Value(bool) = .init(false),
 
 pub fn init(
     self: *App,
@@ -31,20 +46,55 @@ pub fn init(
 }
 
 pub fn run(self: *App) !void {
-    _ = self;
+    const alloc = self.core_app.alloc;
+    const surface = try alloc.create(Surface);
+    defer alloc.destroy(surface);
+    try surface.init(self);
 
-    // TODO(win32): create the window and run the message loop.
-    return error.NotImplemented;
+    // The surface must not outlive this function even if the loop ends
+    // without the window having been destroyed.
+    defer if (self.hwnd) |hwnd| {
+        _ = user32.DestroyWindow(hwnd);
+    };
+
+    _ = user32.ShowWindow(surface.hwnd, windows.SW_SHOWDEFAULT);
+
+    // This ends once the window is destroyed, which also deinitializes the
+    // surface.
+    var msg: windows.MSG = undefined;
+    while (true) switch (user32.GetMessageW(&msg, null, 0, 0)) {
+        0 => return,
+        -1 => return windows.unexpectedError(windows.GetLastError()),
+        else => _ = user32.DispatchMessageW(&msg),
+    };
 }
 
 pub fn terminate(self: *App) void {
     self.config.deinit();
 }
 
-/// Called by CoreApp to wake up the event loop.
+/// Called by CoreApp to wake up the event loop. This is called from any
+/// thread.
 pub fn wakeup(self: *App) void {
-    // There is no event loop to wake up yet.
-    _ = self;
+    const hwnd = self.hwnd orelse return;
+    if (self.wakeup_pending.swap(true, .acq_rel)) return;
+    if (!user32.PostMessageW(hwnd, WM_WAKEUP, 0, 0).toBool()) {
+        self.wakeup_pending.store(false, .release);
+        log.warn("failed to post wakeup err={}", .{windows.GetLastError()});
+    }
+}
+
+/// Handle a wakeup on the UI thread.
+pub fn tick(self: *App) void {
+    // This must be before the tick so that anything queued while we're
+    // ticking posts a new wakeup.
+    self.wakeup_pending.store(false, .release);
+    self.core_app.tick() catch |err| {
+        log.err("error in app tick err={}", .{err});
+
+        // The tick stops at the first error, so come back for the rest.
+        self.wakeup();
+    };
 }
 
 /// Perform an action requested by the core. Returns false for actions that

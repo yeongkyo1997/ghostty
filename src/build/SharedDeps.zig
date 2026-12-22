@@ -703,7 +703,10 @@ pub fn add(
 
         switch (self.config.app_runtime) {
             .none => {},
-            .win32 => {},
+            .win32 => {
+                step.root_module.linkSystemLibrary("opengl32", .{});
+                step.root_module.linkSystemLibrary("gdi32", .{});
+            },
             .gtk => try self.addGtk(step),
         }
     }

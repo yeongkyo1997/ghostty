@@ -13,7 +13,12 @@ const configpkg = @import("../config.zig");
 const rendererpkg = @import("../renderer.zig");
 const Renderer = rendererpkg.GenericRenderer(OpenGL);
 const Dmabuf = @import("Dmabuf.zig");
-pub const Device = @import("opengl/Device.zig");
+const is_windows = builtin.target.os.tag == .windows;
+const wgl = @import("opengl/wgl.zig");
+pub const Device = if (is_windows)
+    @import("opengl/WglDevice.zig")
+else
+    @import("opengl/Device.zig");
 
 pub const GraphicsAPI = OpenGL;
 pub const Target = @import("opengl/Target.zig");
@@ -48,13 +53,25 @@ blending: configpkg.Config.AlphaBlending,
 /// The shared render device.
 device: *const Device,
 
-egl_context: *gl.egl.Context,
+egl_context: if (is_windows) void else *gl.egl.Context,
+
+/// The context for the surface's window. Only set on the render thread
+/// between `threadEnter` and `threadExit`.
+wgl_context: if (is_windows) ?wgl.Context else void = if (is_windows) null else {},
 
 pub fn init(
     alloc: Allocator,
     device: *const Device,
     opts: rendererpkg.Options,
 ) !OpenGL {
+    // The render thread creates the context. See threadEnter.
+    if (comptime is_windows) return .{
+        .alloc = alloc,
+        .blending = opts.config.blending,
+        .device = device,
+        .egl_context = {},
+    };
+
     const display = device.display;
 
     // Bind to OpenGL API explicitly before we create the context,
@@ -91,6 +108,11 @@ pub fn init(
 }
 
 pub fn deinit(self: *OpenGL) void {
+    if (comptime is_windows) {
+        self.* = undefined;
+        return;
+    }
+
     self.device.display.releaseCurrent();
     self.egl_context.destroy(self.device.display) catch {};
     self.* = undefined;
@@ -199,8 +221,20 @@ fn prepareContext(getProcAddress: anytype) !void {
 /// thread. The EGL context was created at `init` time on the main thread;
 /// here we (re)bind it to this thread and load the thread-local glad
 /// function pointers so all subsequent GL work on this thread is valid.
+///
+/// On Windows there is no context yet, so we create it here for the window.
 pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
-    _ = surface;
+    if (comptime is_windows) {
+        // libghostty has no way to be given a window.
+        if (comptime !@hasField(apprt.Surface, "hwnd")) return error.UnsupportedPlatform;
+
+        const context: wgl.Context = try .init(self.device, surface.hwnd);
+        errdefer context.deinit();
+        try prepareContext(&gl.wgl.getProcAddress);
+        self.wgl_context = context;
+        return;
+    }
+
     try self.device.display.makeCurrent(null, null, self.egl_context);
     // Load our function pointers for this thread's threadlocal.
     try prepareContext(&gl.egl.getProcAddress);
@@ -210,6 +244,13 @@ pub fn threadEnter(self: *OpenGL, surface: *apprt.Surface) !void {
 /// thread; unbinds the context from this thread so it can be destroyed on
 /// the main thread.
 pub fn threadExit(self: *OpenGL) void {
+    if (comptime is_windows) {
+        self.wgl_context.?.deinit();
+        self.wgl_context = null;
+        gl.glad.unload();
+        return;
+    }
+
     self.device.display.releaseCurrent();
     gl.glad.unload();
 }
@@ -274,15 +315,15 @@ pub fn initTarget(self: *const OpenGL, width: usize, height: usize) !Target {
 /// Export a rendered target. Caller takes ownership
 /// of the frame and is responsible for freeing it.
 ///
+/// On Windows this shows the target in the window instead.
+///
 /// This runs on the render thread.
 pub fn present(
     self: *OpenGL,
     target: Target,
     presentation_health: rendererpkg.Health,
 ) !ExportedFrame {
-    // TODO(win32): present the target directly to the window once the
-    // renderer has a WGL context.
-    if (comptime ExportedFrame == void) return;
+    if (comptime is_windows) return self.wgl_context.?.present(target);
 
     // We only export DMABUFs when the apprt can present them.
     // Otherwise, use CPU buffers.
@@ -309,7 +350,7 @@ pub fn present(
 ///
 /// This is void on Windows, where the render thread presents directly to
 /// the window, so there is nothing to export.
-pub const ExportedFrame = if (builtin.target.os.tag == .windows) void else union(enum) {
+pub const ExportedFrame = if (is_windows) void else union(enum) {
     dmabuf: Dmabuf,
     memory: Memory,
 
