@@ -1,5 +1,6 @@
-# Runs the test suite on Windows. This is only for the yeongkyo1997/ghostty
-# fork: upstream's test.yml needs runners that a fork can't use.
+# Runs the test suite and builds the app on Windows. This is only for the
+# yeongkyo1997/ghostty fork: upstream's test.yml needs runners that a fork
+# can't use.
 on:
   push:
     branches: [win32-port]
@@ -32,7 +33,8 @@ jobs:
           version: 0.17.0
           cache-size-limit: 8192
 
-      # The app runtime is "none" because win32 doesn't link yet, so this
-      # doesn't compile src/apprt/win32.
       - name: Test
-        run: zig build test -Dtarget=x86_64-windows-msvc
+        run: zig build test -Dapp-runtime=win32 -Dtarget=x86_64-windows-msvc
+
+      - name: Build
+        run: zig build -Dapp-runtime=win32 -Dtarget=x86_64-windows-msvc

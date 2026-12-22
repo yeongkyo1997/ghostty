@@ -16,19 +16,27 @@ pub const unexpectedError = windows.unexpectedError;
 pub const unexpectedStatus = windows.unexpectedStatus;
 
 // Primitive types
+pub const ATOM = windows.ATOM;
 pub const BOOL = windows.BOOL;
 pub const COORD = windows.COORD;
 pub const DWORD = windows.DWORD;
 pub const DWORD_PTR = windows.DWORD_PTR;
 pub const HANDLE = windows.HANDLE;
+pub const HBRUSH = windows.HBRUSH;
+pub const HCURSOR = windows.HCURSOR;
+pub const HDC = windows.HDC;
+pub const HICON = windows.HICON;
 pub const HINSTANCE = windows.HINSTANCE;
 pub const HPCON = windows.LPVOID;
 pub const HRESULT = c_long;
+pub const HWND = windows.HWND;
 pub const LARGE_INTEGER = windows.LARGE_INTEGER;
+pub const LPARAM = isize;
 pub const LPCWSTR = windows.LPCWSTR;
 pub const LPSTR = windows.LPSTR;
 pub const LPVOID = windows.LPVOID;
 pub const LPWSTR = windows.LPWSTR;
+pub const LRESULT = isize;
 pub const PVOID = windows.PVOID;
 pub const SIZE_T = windows.SIZE_T;
 pub const UINT = windows.UINT;
@@ -36,6 +44,7 @@ pub const ULONG = windows.ULONG;
 pub const ULONG_PTR = windows.ULONG_PTR;
 pub const UNICODE_STRING = windows.UNICODE_STRING;
 pub const Win32Error = windows.Win32Error;
+pub const WPARAM = usize;
 
 // Structs and opaque types
 pub const LPPROC_THREAD_ATTRIBUTE_LIST = ?*anyopaque;
@@ -65,8 +74,73 @@ pub const STARTUPINFOEX = extern struct {
     StartupInfo: windows.STARTUPINFOW,
     lpAttributeList: LPPROC_THREAD_ATTRIBUTE_LIST,
 };
+pub const POINT = extern struct {
+    x: c_long,
+    y: c_long,
+};
+pub const RECT = extern struct {
+    left: c_long,
+    top: c_long,
+    right: c_long,
+    bottom: c_long,
+};
+pub const MSG = extern struct {
+    hwnd: ?HWND,
+    message: UINT,
+    wParam: WPARAM,
+    lParam: LPARAM,
+    time: DWORD,
+    pt: POINT,
+};
+pub const WNDPROC = *const fn (HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
+pub const WNDCLASSEXW = extern struct {
+    cbSize: UINT = @sizeOf(WNDCLASSEXW),
+    style: UINT,
+    lpfnWndProc: WNDPROC,
+    cbClsExtra: c_int = 0,
+    cbWndExtra: c_int = 0,
+    hInstance: ?HINSTANCE,
+    hIcon: ?HICON,
+    hCursor: ?HCURSOR,
+    hbrBackground: ?HBRUSH,
+    lpszMenuName: ?LPCWSTR = null,
+    lpszClassName: LPCWSTR,
+    hIconSm: ?HICON = null,
+};
+pub const PIXELFORMATDESCRIPTOR = extern struct {
+    nSize: u16 = @sizeOf(PIXELFORMATDESCRIPTOR),
+    nVersion: u16 = 1,
+    dwFlags: DWORD = 0,
+    iPixelType: u8 = 0,
+    cColorBits: u8 = 0,
+    cRedBits: u8 = 0,
+    cRedShift: u8 = 0,
+    cGreenBits: u8 = 0,
+    cGreenShift: u8 = 0,
+    cBlueBits: u8 = 0,
+    cBlueShift: u8 = 0,
+    cAlphaBits: u8 = 0,
+    cAlphaShift: u8 = 0,
+    cAccumBits: u8 = 0,
+    cAccumRedBits: u8 = 0,
+    cAccumGreenBits: u8 = 0,
+    cAccumBlueBits: u8 = 0,
+    cAccumAlphaBits: u8 = 0,
+    cDepthBits: u8 = 0,
+    cStencilBits: u8 = 0,
+    cAuxBuffers: u8 = 0,
+    iLayerType: u8 = 0,
+    bReserved: u8 = 0,
+    dwLayerMask: DWORD = 0,
+    dwVisibleMask: DWORD = 0,
+    dwDamageMask: DWORD = 0,
+};
+/// The name or the integer ID of a resource, like the values from
+/// MAKEINTRESOURCEW. An ID isn't necessarily aligned like a string.
+pub const RESOURCE = *align(1) const anyopaque;
 
 // Well-known constant values
+pub const IDC_ARROW: RESOURCE = @ptrFromInt(32512);
 pub const INFINITE = 4294967295;
 pub const INVALID_HANDLE_VALUE = windows.INVALID_HANDLE_VALUE;
 pub const MAX_PATH = windows.MAX_PATH;
@@ -75,6 +149,8 @@ pub const TRUE: windows.BOOL = .fromBool(true);
 
 // Bit-field and enum constant values
 pub const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+pub const CS_OWNDC = 0x0020;
+pub const CW_USEDEFAULT: c_int = std.math.minInt(c_int);
 pub const DELETE = 0x00010000;
 pub const ERROR_SUCCESS = 0;
 pub const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
@@ -95,24 +171,38 @@ pub const FILE_SHARE_WRITE = 0x00000002;
 pub const FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
 pub const GENERIC_READ = 0x80000000;
 pub const GENERIC_WRITE = 0x40000000;
+pub const GWLP_USERDATA = -21;
 pub const HANDLE_FLAG_INHERIT = 0x00000001;
 pub const MEM_COMMIT = 0x1000;
 pub const MEM_RELEASE = 0x8000;
 pub const MEM_RESERVE = 0x2000;
 pub const OPEN_EXISTING = 3; // Known as FILE_OPEN in Windows docs
 pub const PAGE_READWRITE = 0x04;
+pub const PFD_DOUBLEBUFFER = 0x00000001;
+pub const PFD_DRAW_TO_WINDOW = 0x00000004;
+pub const PFD_SUPPORT_OPENGL = 0x00000020;
+pub const PFD_TYPE_RGBA = 0;
 pub const PIPE_ACCESS_INBOUND = 0x00000001;
 pub const PIPE_ACCESS_OUTBOUND = 0x00000002;
 pub const PIPE_TYPE_BYTE = 0x00000000;
+pub const PM_NOREMOVE = 0x0000;
 pub const PROC_THREAD_ATTRIBUTE_ADDITIVE = 0x00040000;
 pub const PROC_THREAD_ATTRIBUTE_INPUT = 0x00020000;
 pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
 pub const PROC_THREAD_ATTRIBUTE_THREAD = 0x00010000;
+pub const QS_SENDMESSAGE = 0x0040;
 pub const S_OK = 0;
+pub const SW_SHOWDEFAULT = 10;
 pub const SYNCHRONIZE = 0x00100000;
 pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
 pub const WAIT_OBJECT_0 = 0;
+pub const WM_APP = 0x8000;
+pub const WM_CLOSE = 0x0010;
+pub const WM_DESTROY = 0x0002;
+pub const WM_PAINT = 0x000F;
+pub const WS_OVERLAPPED = 0x00000000;
+pub const WS_OVERLAPPEDWINDOW = 0x00CF0000;
 
 /// IOCTL that fills the output buffer with bytes from the kernel CSPRNG
 /// behind `\Device\CNG` (what ProcessPrng and BCryptGenRandom draw from).
@@ -299,6 +389,102 @@ pub const exp = struct {
             cchFilePath: DWORD,
             dwFlags: DWORD,
         ) callconv(.winapi) DWORD;
+        pub extern "kernel32" fn GetModuleHandleW(
+            lpModuleName: ?LPCWSTR,
+        ) callconv(.winapi) ?HINSTANCE;
+    };
+    pub const user32 = struct {
+        pub extern "user32" fn RegisterClassExW(
+            lpwcx: *const WNDCLASSEXW,
+        ) callconv(.winapi) ATOM;
+        pub extern "user32" fn CreateWindowExW(
+            dwExStyle: DWORD,
+            lpClassName: LPCWSTR,
+            lpWindowName: LPCWSTR,
+            dwStyle: DWORD,
+            x: c_int,
+            y: c_int,
+            nWidth: c_int,
+            nHeight: c_int,
+            hWndParent: ?HWND,
+            hMenu: ?*anyopaque,
+            hInstance: ?HINSTANCE,
+            lpParam: ?*anyopaque,
+        ) callconv(.winapi) ?HWND;
+        pub extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.winapi) BOOL;
+        pub extern "user32" fn ShowWindow(hWnd: HWND, nCmdShow: c_int) callconv(.winapi) BOOL;
+        pub extern "user32" fn DefWindowProcW(
+            hWnd: HWND,
+            Msg: UINT,
+            wParam: WPARAM,
+            lParam: LPARAM,
+        ) callconv(.winapi) LRESULT;
+        // Only exported by 64-bit Windows.
+        pub extern "user32" fn GetWindowLongPtrW(hWnd: HWND, nIndex: c_int) callconv(.winapi) isize;
+        pub extern "user32" fn SetWindowLongPtrW(
+            hWnd: HWND,
+            nIndex: c_int,
+            dwNewLong: isize,
+        ) callconv(.winapi) isize;
+        pub extern "user32" fn GetMessageW(
+            lpMsg: *MSG,
+            hWnd: ?HWND,
+            wMsgFilterMin: UINT,
+            wMsgFilterMax: UINT,
+        ) callconv(.winapi) c_int;
+        pub extern "user32" fn PeekMessageW(
+            lpMsg: *MSG,
+            hWnd: ?HWND,
+            wMsgFilterMin: UINT,
+            wMsgFilterMax: UINT,
+            wRemoveMsg: UINT,
+        ) callconv(.winapi) BOOL;
+        pub extern "user32" fn DispatchMessageW(lpMsg: *const MSG) callconv(.winapi) LRESULT;
+        pub extern "user32" fn PostMessageW(
+            hWnd: ?HWND,
+            Msg: UINT,
+            wParam: WPARAM,
+            lParam: LPARAM,
+        ) callconv(.winapi) BOOL;
+        pub extern "user32" fn PostQuitMessage(nExitCode: c_int) callconv(.winapi) void;
+        pub extern "user32" fn MsgWaitForMultipleObjects(
+            nCount: DWORD,
+            pHandles: [*]const HANDLE,
+            fWaitAll: BOOL,
+            dwMilliseconds: DWORD,
+            dwWakeMask: DWORD,
+        ) callconv(.winapi) DWORD;
+        pub extern "user32" fn GetClientRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
+        pub extern "user32" fn ValidateRect(hWnd: HWND, lpRect: ?*const RECT) callconv(.winapi) BOOL;
+        pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;
+        pub extern "user32" fn GetDC(hWnd: ?HWND) callconv(.winapi) ?HDC;
+        pub extern "user32" fn ReleaseDC(hWnd: ?HWND, hDC: HDC) callconv(.winapi) c_int;
+        pub extern "user32" fn LoadCursorW(
+            hInstance: ?HINSTANCE,
+            lpCursorName: RESOURCE,
+        ) callconv(.winapi) ?HCURSOR;
+        pub extern "user32" fn LoadIconW(
+            hInstance: ?HINSTANCE,
+            lpIconName: RESOURCE,
+        ) callconv(.winapi) ?HICON;
+    };
+    pub const gdi32 = struct {
+        pub extern "gdi32" fn ChoosePixelFormat(
+            hdc: HDC,
+            ppfd: *const PIXELFORMATDESCRIPTOR,
+        ) callconv(.winapi) c_int;
+        pub extern "gdi32" fn DescribePixelFormat(
+            hdc: HDC,
+            iPixelFormat: c_int,
+            nBytes: UINT,
+            ppfd: *PIXELFORMATDESCRIPTOR,
+        ) callconv(.winapi) c_int;
+        pub extern "gdi32" fn SetPixelFormat(
+            hdc: HDC,
+            format: c_int,
+            ppfd: *const PIXELFORMATDESCRIPTOR,
+        ) callconv(.winapi) BOOL;
+        pub extern "gdi32" fn SwapBuffers(hdc: HDC) callconv(.winapi) BOOL;
     };
     pub const ntdll = struct {
         pub extern "ntdll" fn NtCreateFile(
