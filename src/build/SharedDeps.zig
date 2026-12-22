@@ -706,6 +706,7 @@ pub fn add(
             .win32 => {
                 step.root_module.linkSystemLibrary("opengl32", .{});
                 step.root_module.linkSystemLibrary("gdi32", .{});
+                step.root_module.linkSystemLibrary("dwmapi", .{});
             },
             .gtk => try self.addGtk(step),
         }

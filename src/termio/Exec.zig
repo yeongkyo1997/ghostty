@@ -2596,7 +2596,7 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
             .backend = .{ .exec = exec },
             .mailbox = mailbox,
             .renderer_state = &self.renderer_state,
-            .renderer_wakeup = self.renderer_wakeup,
+            .renderer_wakeup = &self.renderer_wakeup,
             .renderer_mailbox = self.renderer_mailbox,
             .surface_mailbox = .{
                 .surface = &self.surface,
@@ -2669,6 +2669,36 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
         try std.Io.sleep(std.testing.io, .fromMilliseconds(ms), .awake);
     }
 };
+
+test "windows: output wakes up the renderer" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    var loop: xev.Loop = try .init(.{});
+    defer loop.deinit();
+
+    const t: *TestTermio = try .open("cmd.exe");
+    var woken = false;
+    var completion: xev.Completion = undefined;
+    t.renderer_wakeup.wait(&loop, &completion, bool, &woken, struct {
+        fn callback(
+            woken_: ?*bool,
+            _: *xev.Loop,
+            _: *xev.Completion,
+            _: xev.Async.WaitError!void,
+        ) xev.CallbackAction {
+            woken_.?.* = true;
+            return .disarm;
+        }
+    }.callback);
+
+    var waited: usize = 0;
+    while (!woken and waited < TestTermio.timeout_ms) : (waited += 10) {
+        try loop.run(.no_wait);
+        try TestTermio.sleep(10);
+    }
+    try t.close();
+    try std.testing.expect(woken);
+}
 
 test "windows: closes while waiting for output" {
     if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;

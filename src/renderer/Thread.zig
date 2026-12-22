@@ -225,7 +225,14 @@ fn threadMain_(self: *Thread) !void {
     // Run our thread start/end callbacks. This is important because some
     // renderers have to do per-thread setup. For example, OpenGL has to set
     // some thread-local state since that is how it works.
-    try self.renderer.threadEnter(self.surface);
+    self.renderer.threadEnter(self.surface) catch |err| {
+        // On Windows this is where creating the OpenGL context can fail.
+        if (comptime builtin.target.os.tag == .windows) {
+            log.err("renderer failed to start, nothing will be drawn err={}", .{err});
+            return try self.discardMessages();
+        }
+        return err;
+    };
     defer self.renderer.threadExit();
 
     // Start the async handlers
@@ -254,6 +261,35 @@ fn threadMain_(self: *Thread) !void {
     log.debug("starting renderer thread", .{});
     defer log.debug("starting renderer thread shutdown", .{});
     _ = try self.loop.run(.until_done);
+}
+
+/// Throw away messages until we're told to stop, for when we can't render.
+/// Other threads wait for room in the mailbox, so they would hang if it was
+/// never emptied.
+fn discardMessages(self: *Thread) !void {
+    self.wakeup.wait(&self.loop, &self.wakeup_c, Thread, self, discardCallback);
+    self.stop.wait(&self.loop, &self.stop_c, Thread, self, stopCallback);
+
+    // There may already be messages from before we started waiting.
+    try self.wakeup.notify();
+    _ = try self.loop.run(.until_done);
+}
+
+fn discardCallback(
+    self_: ?*Thread,
+    _: *xev.Loop,
+    _: *xev.Completion,
+    r: xev.Async.WaitError!void,
+) xev.CallbackAction {
+    _ = r catch |err| log.err("error in wakeup err={}", .{err});
+
+    while (self_.?.mailbox.pop(global.io())) |message| switch (message) {
+        .font_grid => |grid| grid.set.deref(grid.old_key),
+        .search_viewport_matches => |v| v.arena.deinit(),
+        .search_selected_match => |v| if (v) |m| m.arena.deinit(),
+        else => message.deinit(),
+    };
+    return .rearm;
 }
 
 fn setQosClass(self: *const Thread) void {

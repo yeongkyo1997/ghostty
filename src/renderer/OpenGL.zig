@@ -14,6 +14,7 @@ const rendererpkg = @import("../renderer.zig");
 const Renderer = rendererpkg.GenericRenderer(OpenGL);
 const Dmabuf = @import("Dmabuf.zig");
 const is_windows = builtin.target.os.tag == .windows;
+const windows = @import("../os/main.zig").windows;
 const wgl = @import("opengl/wgl.zig");
 pub const Device = if (is_windows)
     @import("opengl/WglDevice.zig")
@@ -59,6 +60,10 @@ egl_context: if (is_windows) void else *gl.egl.Context,
 /// between `threadEnter` and `threadExit`.
 wgl_context: if (is_windows) ?wgl.Context else void = if (is_windows) null else {},
 
+/// Whether to wait for the compositor after presenting. This keeps its initial
+/// value because `window-vsync` only affects new terminals.
+vsync: if (is_windows) bool else void = if (is_windows) true else {},
+
 pub fn init(
     alloc: Allocator,
     device: *const Device,
@@ -70,6 +75,7 @@ pub fn init(
         .blending = opts.config.blending,
         .device = device,
         .egl_context = {},
+        .vsync = opts.config.vsync,
     };
 
     const display = device.display;
@@ -279,9 +285,14 @@ pub fn setViewport(self: *const OpenGL, width: u32, height: u32) void {
 
 /// Actions taken before doing anything in `drawFrame`.
 ///
-/// Right now there's nothing we need to do for OpenGL.
+/// On Windows the window may already have a newer size than the last one we
+/// were told, so we draw for the size it has now. Otherwise the frame wouldn't
+/// line up with the window while it's being resized.
 pub fn drawFrameStart(self: *OpenGL) void {
-    _ = self;
+    if (comptime is_windows) {
+        const size = self.wgl_context.?.windowSize() orelse return;
+        self.setViewport(size.width, size.height);
+    }
 }
 
 /// Actions taken after `drawFrame` is done.
@@ -344,6 +355,18 @@ pub fn present(
         .pixels = try target.readPixelsAlloc(self.alloc),
         .alloc = self.alloc,
     } };
+}
+
+/// Wait until the compositor picked up the frame that was just presented, if
+/// vsync is enabled. Windows only.
+///
+/// This replaces a swap interval, because drivers busy-wait for those.
+pub fn waitForVsync(self: *const OpenGL) void {
+    if (!self.vsync) return;
+
+    // This fails if there is no compositor to wait for. There is nothing
+    // better to wait for then, so just keep drawing.
+    _ = windows.exp.dwmapi.DwmFlush();
 }
 
 /// A finished frame exported for presentation by the apprt.
