@@ -121,7 +121,9 @@ pub fn performAction(
         .set_title => switch (target) {
             .app => return false,
             .surface => |surface| {
-                surface.rt_surface.setTitle(value.title);
+                surface.rt_surface.setTitle(value.title) catch |err| {
+                    log.warn("failed to set title err={}", .{err});
+                };
                 return true;
             },
         },

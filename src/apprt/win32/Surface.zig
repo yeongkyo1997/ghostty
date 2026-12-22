@@ -209,25 +209,19 @@ pub fn focusChanged(self: *Self, focused: bool) void {
     };
 }
 
-/// Show the title in the window. If this fails, the window keeps its old one.
-pub fn setTitle(self: *Self, title: [:0]const u8) void {
+/// Show the title in the window. If this fails, the old title is kept.
+pub fn setTitle(self: *Self, title: [:0]const u8) !void {
     const alloc = self.app.core_app.alloc;
-    const copy = alloc.dupeSentinel(u8, title, 0) catch |err| {
-        log.warn("failed to set title err={}", .{err});
-        return;
-    };
-    const utf16 = message.utf16Alloc(alloc, title) catch |err| {
-        alloc.free(copy);
-        log.warn("failed to set title err={}", .{err});
-        return;
-    };
+    const utf16 = try message.utf16Alloc(alloc, title);
     defer alloc.free(utf16);
+    const copy = try alloc.dupeSentinel(u8, title, 0);
+    errdefer alloc.free(copy);
+
+    if (!user32.SetWindowTextW(self.hwnd, utf16.ptr).toBool())
+        return windows.unexpectedError(windows.GetLastError());
 
     if (self.title) |old| alloc.free(old);
     self.title = copy;
-    if (!user32.SetWindowTextW(self.hwnd, utf16.ptr).toBool()) {
-        log.warn("failed to set title err={}", .{windows.GetLastError()});
-    }
 }
 
 pub fn core(self: *Self) *CoreSurface {
