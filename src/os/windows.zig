@@ -192,6 +192,9 @@ pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
 pub const PROC_THREAD_ATTRIBUTE_THREAD = 0x00010000;
 pub const QS_SENDMESSAGE = 0x0040;
 pub const S_OK = 0;
+pub const SIZE_MAXIMIZED = 2;
+pub const SIZE_MINIMIZED = 1;
+pub const SIZE_RESTORED = 0;
 pub const SW_SHOWDEFAULT = 10;
 pub const SYNCHRONIZE = 0x00100000;
 pub const VOLUME_NAME_DOS = 0x0;
@@ -200,7 +203,10 @@ pub const WAIT_OBJECT_0 = 0;
 pub const WM_APP = 0x8000;
 pub const WM_CLOSE = 0x0010;
 pub const WM_DESTROY = 0x0002;
+pub const WM_KILLFOCUS = 0x0008;
 pub const WM_PAINT = 0x000F;
+pub const WM_SETFOCUS = 0x0007;
+pub const WM_SIZE = 0x0005;
 pub const WS_OVERLAPPED = 0x00000000;
 pub const WS_OVERLAPPEDWINDOW = 0x00CF0000;
 
@@ -413,6 +419,8 @@ pub const exp = struct {
         ) callconv(.winapi) ?HWND;
         pub extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.winapi) BOOL;
         pub extern "user32" fn ShowWindow(hWnd: HWND, nCmdShow: c_int) callconv(.winapi) BOOL;
+        pub extern "user32" fn SetWindowTextW(hWnd: HWND, lpString: LPCWSTR) callconv(.winapi) BOOL;
+        pub extern "user32" fn GetFocus() callconv(.winapi) ?HWND;
         pub extern "user32" fn DefWindowProcW(
             hWnd: HWND,
             Msg: UINT,
@@ -485,6 +493,9 @@ pub const exp = struct {
             ppfd: *const PIXELFORMATDESCRIPTOR,
         ) callconv(.winapi) BOOL;
         pub extern "gdi32" fn SwapBuffers(hdc: HDC) callconv(.winapi) BOOL;
+    };
+    pub const dwmapi = struct {
+        pub extern "dwmapi" fn DwmFlush() callconv(.winapi) HRESULT;
     };
     pub const ntdll = struct {
         pub extern "ntdll" fn NtCreateFile(

@@ -92,6 +92,7 @@ pub fn complete(self: *const Self, sync: bool) void {
     // At this point the ExportedFrame is finished and can be shared
     if (comptime OpenGL.ExportedFrame == void) {
         // The frame was presented directly, so the apprt has nothing to do.
+        if (presented_frame != null) self.renderer.api.waitForVsync();
     } else if (presented_frame) |frame| {
         self.renderer.pushFrame(frame);
 

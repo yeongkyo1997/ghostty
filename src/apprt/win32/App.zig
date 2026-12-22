@@ -59,6 +59,10 @@ pub fn run(self: *App) !void {
 
     _ = user32.ShowWindow(surface.hwnd, windows.SW_SHOWDEFAULT);
 
+    // The core assumes that a new surface is focused, but the window may have
+    // been opened in the background.
+    if (user32.GetFocus() != surface.hwnd) surface.focusChanged(false);
+
     // This ends once the window is destroyed, which also deinitializes the
     // surface.
     var msg: windows.MSG = undefined;
@@ -110,12 +114,18 @@ pub fn performAction(
     value: apprt.Action.Value(action),
 ) !bool {
     _ = self;
-    _ = target;
-    _ = value;
 
     // There is deliberately no `else` so that a new action is a compile error
     // here until we decide how to handle it.
     switch (action) {
+        .set_title => switch (target) {
+            .app => return false,
+            .surface => |surface| {
+                surface.rt_surface.setTitle(value.title);
+                return true;
+            },
+        },
+
         // Unimplemented
         .quit,
         .new_window,
@@ -150,7 +160,6 @@ pub fn performAction(
         .render_inspector,
         .export_terminal_io,
         .desktop_notification,
-        .set_title,
         .set_tab_title,
         .set_window_title,
         .prompt_title,

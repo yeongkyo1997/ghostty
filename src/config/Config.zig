@@ -2080,7 +2080,9 @@ keybind: Keybinds = .{},
 ///
 /// Changing this value at runtime will only affect new terminals.
 ///
-/// This setting is only supported currently on macOS.
+/// This setting is currently only supported on macOS and with the Win32
+/// runtime on Windows, where frames are synchronized with the desktop
+/// compositor instead of the specific monitor the window is on.
 @"window-vsync": bool = true,
 
 /// If true, new windows will inherit the working directory of the

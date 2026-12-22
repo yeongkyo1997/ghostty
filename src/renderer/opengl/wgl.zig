@@ -17,6 +17,7 @@ pub const Context = struct {
     /// This is never released: the window's class has CS_OWNDC, so the DC
     /// lives as long as the window.
     hdc: windows.HDC,
+    hwnd: windows.HWND,
     context: wgl.Context,
 
     /// Creates the context and makes it current on this thread.
@@ -52,15 +53,23 @@ pub const Context = struct {
         try wgl.makeCurrent(hdc, context);
 
         // Drivers busy-wait for the vertical blank, which costs most of a
-        // CPU core, so never let SwapBuffers wait for it.
+        // CPU core, so never let SwapBuffers wait for it. See
+        // OpenGL.waitForVsync for what we do instead.
         if (device.swapInterval) |swapInterval| _ = swapInterval(0);
 
-        return .{ .hdc = hdc, .context = context };
+        return .{ .hdc = hdc, .hwnd = hwnd, .context = context };
     }
 
     pub fn deinit(self: Context) void {
         wgl.releaseCurrent();
         wgl.deleteContext(self.context);
+    }
+
+    /// The size of the area we render to, which is zero while minimized.
+    pub fn windowSize(self: Context) ?struct { width: u32, height: u32 } {
+        var rect: windows.RECT = undefined;
+        if (!user32.GetClientRect(self.hwnd, &rect).toBool()) return null;
+        return .{ .width = @intCast(rect.right), .height = @intCast(rect.bottom) };
     }
 
     /// Show the rendered target in the window.

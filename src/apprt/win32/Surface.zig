@@ -9,6 +9,7 @@ const windows = @import("../../os/main.zig").windows;
 const user32 = windows.exp.user32;
 const CoreSurface = @import("../../Surface.zig");
 const App = @import("App.zig");
+const message = @import("message.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -21,6 +22,10 @@ app: *App,
 hwnd: windows.HWND,
 content_scale: apprt.ContentScale,
 size: apprt.SurfaceSize,
+
+/// The title set by the terminal, if any.
+title: ?[:0]const u8 = null,
+
 core_surface: CoreSurface,
 
 /// Create the window, which starts hidden, and the terminal in it. Destroying
@@ -71,6 +76,8 @@ pub fn init(self: *Self, app: *App) !void {
         .core_surface = undefined,
     };
 
+    errdefer if (self.title) |title| app.core_app.alloc.free(title);
+
     app.hwnd = hwnd;
     errdefer app.hwnd = null;
 
@@ -120,6 +127,10 @@ fn wndProc(
                 log.warn("error requesting a frame err={}", .{err});
             };
         },
+
+        windows.WM_SIZE => self.sizeChanged(message.clientSize(wparam, lparam)),
+        windows.WM_SETFOCUS => self.focusChanged(true),
+        windows.WM_KILLFOCUS => self.focusChanged(false),
 
         windows.WM_DESTROY => {
             _ = user32.SetWindowLongPtrW(hwnd, windows.GWLP_USERDATA, 0);
@@ -174,6 +185,49 @@ fn destroyed(self: *Self) void {
     }
 
     app.hwnd = null;
+    if (self.title) |title| app.core_app.alloc.free(title);
+    self.title = null;
+}
+
+/// The size is null when there is nothing to show, such as when minimized.
+fn sizeChanged(self: *Self, size_: ?apprt.SurfaceSize) void {
+    // The size goes first so that a restored window is drawn at its new size.
+    if (size_) |size| {
+        self.size = size;
+        self.core_surface.sizeCallback(size) catch |err| {
+            log.warn("error in size callback err={}", .{err});
+        };
+    }
+    self.core_surface.occlusionCallback(size_ != null) catch |err| {
+        log.warn("error in occlusion callback err={}", .{err});
+    };
+}
+
+pub fn focusChanged(self: *Self, focused: bool) void {
+    self.core_surface.focusCallback(focused) catch |err| {
+        log.warn("error in focus callback err={}", .{err});
+    };
+}
+
+/// Show the title in the window. If this fails, the window keeps its old one.
+pub fn setTitle(self: *Self, title: [:0]const u8) void {
+    const alloc = self.app.core_app.alloc;
+    const copy = alloc.dupeSentinel(u8, title, 0) catch |err| {
+        log.warn("failed to set title err={}", .{err});
+        return;
+    };
+    const utf16 = message.utf16Alloc(alloc, title) catch |err| {
+        alloc.free(copy);
+        log.warn("failed to set title err={}", .{err});
+        return;
+    };
+    defer alloc.free(utf16);
+
+    if (self.title) |old| alloc.free(old);
+    self.title = copy;
+    if (!user32.SetWindowTextW(self.hwnd, utf16.ptr).toBool()) {
+        log.warn("failed to set title err={}", .{windows.GetLastError()});
+    }
 }
 
 pub fn core(self: *Self) *CoreSurface {
@@ -196,9 +250,7 @@ pub fn close(self: *Self, process_active: bool) void {
 }
 
 pub fn getTitle(self: *Self) ?[:0]const u8 {
-    // TODO(win32): return the window title.
-    _ = self;
-    return null;
+    return self.title;
 }
 
 pub fn getContentScale(self: *const Self) !apprt.ContentScale {
