@@ -1014,6 +1014,7 @@ pub const Action = union(enum) {
         ),
 
         .none => void,
+        .win32 => void,
     };
 
     pub const CrashThread = enum {

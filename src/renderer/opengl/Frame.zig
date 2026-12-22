@@ -77,7 +77,9 @@ pub fn complete(self: *const Self, sync: bool) void {
         // the export failed. That's usually permanent (e.g. a driver
         // without DMABUF export, like Mesa under WSL), so stop trying and
         // use CPU presentation from now on instead of failing every frame.
-        if (presentation_health == .healthy and frame == .memory) {
+        if ((comptime OpenGL.ExportedFrame != void) and
+            presentation_health == .healthy and frame == .memory)
+        {
             self.renderer.setPresentationHealth(.unhealthy);
         }
 
@@ -88,7 +90,9 @@ pub fn complete(self: *const Self, sync: bool) void {
     gl.finish();
 
     // At this point the ExportedFrame is finished and can be shared
-    if (presented_frame) |frame| {
+    if (comptime OpenGL.ExportedFrame == void) {
+        // The frame was presented directly, so the apprt has nothing to do.
+    } else if (presented_frame) |frame| {
         self.renderer.pushFrame(frame);
 
         // Notify the surface that it should redraw

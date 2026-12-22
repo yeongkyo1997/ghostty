@@ -1,0 +1,38 @@
+# Windows tests for the Win32 app runtime. This is only for the
+# yeongkyo1997/ghostty fork: upstream's test.yml needs runners that a fork
+# can't use.
+on:
+  push:
+    branches: [win32-port]
+  pull_request:
+    branches: [win32-port]
+  workflow_dispatch: {}
+
+name: Win32
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.repository == 'yeongkyo1997/ghostty'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # See build-libghostty-vt-windows in test.yml for the cache size.
+      - name: Setup Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.0
+          cache-size-limit: 8192
+
+      # The app runtime is "none" because win32 doesn't link yet.
+      - name: Test
+        run: zig build test -Dtarget=x86_64-windows-msvc

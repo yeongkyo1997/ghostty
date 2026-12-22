@@ -1371,6 +1371,7 @@ pub fn SplitTree(comptime V: type) type {
             ),
 
             .none => void,
+            .win32 => void,
         };
     };
 }

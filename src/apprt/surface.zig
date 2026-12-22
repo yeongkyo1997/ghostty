@@ -191,6 +191,7 @@ pub const Message = union(enum) {
             ),
 
             .none => void,
+            .win32 => void,
         };
     };
 };

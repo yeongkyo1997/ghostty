@@ -1,0 +1,158 @@
+//! The Win32 application. The core talks to the apprt through this.
+const App = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const apprt = @import("../../apprt.zig");
+const configpkg = @import("../../config.zig");
+const Config = configpkg.Config;
+const CoreApp = @import("../../App.zig");
+const Surface = @import("Surface.zig");
+
+core_app: *CoreApp,
+
+/// The app configuration. The core reads this directly for app-scoped
+/// keybindings.
+config: Config,
+
+pub fn init(
+    self: *App,
+    core_app: *CoreApp,
+
+    // Required by the apprt interface but we don't use it.
+    opts: struct {},
+) !void {
+    _ = opts;
+
+    self.* = .{
+        .core_app = core_app,
+        .config = try Config.load(core_app.alloc),
+    };
+}
+
+pub fn run(self: *App) !void {
+    _ = self;
+
+    // TODO(win32): create the window and run the message loop.
+    return error.NotImplemented;
+}
+
+pub fn terminate(self: *App) void {
+    self.config.deinit();
+}
+
+/// Called by CoreApp to wake up the event loop.
+pub fn wakeup(self: *App) void {
+    // There is no event loop to wake up yet.
+    _ = self;
+}
+
+/// Perform an action requested by the core. Returns false for actions that
+/// aren't implemented.
+///
+/// This must never return an error for an unimplemented action: some actions
+/// are performed while a core surface initializes, and an error there makes
+/// creating the surface fail.
+pub fn performAction(
+    self: *App,
+    target: apprt.Target,
+    comptime action: apprt.Action.Key,
+    value: apprt.Action.Value(action),
+) !bool {
+    _ = self;
+    _ = target;
+    _ = value;
+
+    // There is deliberately no `else` so that a new action is a compile error
+    // here until we decide how to handle it.
+    switch (action) {
+        // Unimplemented
+        .quit,
+        .new_window,
+        .new_tab,
+        .close_tab,
+        .new_split,
+        .close_all_windows,
+        .toggle_maximize,
+        .toggle_fullscreen,
+        .toggle_tab_overview,
+        .toggle_window_decorations,
+        .toggle_quick_terminal,
+        .toggle_command_palette,
+        .toggle_visibility,
+        .toggle_background_opacity,
+        .move_tab,
+        .goto_tab,
+        .goto_split,
+        .goto_window,
+        .resize_split,
+        .equalize_splits,
+        .toggle_split_zoom,
+        .present_terminal,
+        .size_limit,
+        .reset_window_size,
+        .initial_size,
+        .cell_size,
+        .scrollbar,
+        .render,
+        .inspector,
+        .show_gtk_inspector,
+        .render_inspector,
+        .export_terminal_io,
+        .desktop_notification,
+        .set_title,
+        .set_tab_title,
+        .set_window_title,
+        .prompt_title,
+        .pwd,
+        .mouse_shape,
+        .mouse_visibility,
+        .mouse_over_link,
+        .renderer_health,
+        .open_config,
+        .quit_timer,
+        .float_window,
+        .secure_input,
+        .key_sequence,
+        .key_table,
+        .color_change,
+        .reload_config,
+        .config_change,
+        .close_window,
+        .ring_bell,
+        .selection_changed,
+        .undo,
+        .redo,
+        .check_for_updates,
+        .open_url,
+        .show_child_exited,
+        .progress_report,
+        .show_on_screen_keyboard,
+        .command_finished,
+        .start_search,
+        .end_search,
+        .search_total,
+        .search_selected,
+        .readonly,
+        .copy_title_to_clipboard,
+        .move_tab_to_new_window,
+        .resize_window,
+        .set_window_theme,
+        => return false,
+    }
+}
+
+/// Always returns false because there is no IPC on Windows.
+pub fn performIpc(
+    _: Allocator,
+    _: apprt.ipc.Target,
+    comptime action: apprt.ipc.Action.Key,
+    _: apprt.ipc.Action.Value(action),
+) !bool {
+    return false;
+}
+
+/// Redraw the inspector for the given surface.
+pub fn redrawInspector(_: *App, surface: *Surface) void {
+    surface.redrawInspector();
+}

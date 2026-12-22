@@ -2,6 +2,7 @@
 pub const OpenGL = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const gl = @import("opengl");
 const egl = gl.egl;
@@ -279,6 +280,10 @@ pub fn present(
     target: Target,
     presentation_health: rendererpkg.Health,
 ) !ExportedFrame {
+    // TODO(win32): present the target directly to the window once the
+    // renderer has a WGL context.
+    if (comptime ExportedFrame == void) return;
+
     // We only export DMABUFs when the apprt can present them.
     // Otherwise, use CPU buffers.
     if (presentation_health == .healthy) {
@@ -301,7 +306,10 @@ pub fn present(
 }
 
 /// A finished frame exported for presentation by the apprt.
-pub const ExportedFrame = union(enum) {
+///
+/// This is void on Windows, where the render thread presents directly to
+/// the window, so there is nothing to export.
+pub const ExportedFrame = if (builtin.target.os.tag == .windows) void else union(enum) {
     dmabuf: Dmabuf,
     memory: Memory,
 

@@ -57,6 +57,7 @@ pub const Clipboard = enum(Backing) {
         ),
 
         .none => void,
+        .win32 => void,
     };
 };
 
@@ -220,6 +221,7 @@ pub const ClipboardRequest = union(ClipboardRequestType) {
         ),
 
         .none => void,
+        .win32 => void,
     };
 };
 
