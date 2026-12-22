@@ -122,9 +122,22 @@ pub fn threadEnter(
 
     // Create our pipe that we'll use to kill our read thread.
     // pipe[0] is the read end, pipe[1] is the write end.
-    const pipe = try internal_os.pipe();
-    errdefer _ = posix.system.close(pipe[0]);
-    errdefer _ = posix.system.close(pipe[1]);
+    // On Windows this is instead a manual-reset event, used for both ends.
+    const pipe = if (comptime builtin.target.os.tag == .windows) event: {
+        const event = windows.exp.kernel32.CreateEventW(
+            null,
+            windows.TRUE,
+            windows.FALSE,
+            null,
+        ) orelse return windows.unexpectedError(windows.GetLastError());
+        break :event [2]posix.fd_t{ event, event };
+    } else try internal_os.pipe();
+    errdefer if (comptime builtin.target.os.tag == .windows) {
+        _ = windows.exp.kernel32.CloseHandle(pipe[1]);
+    } else {
+        _ = posix.system.close(pipe[0]);
+        _ = posix.system.close(pipe[1]);
+    };
 
     // Setup our stream so that we can write.
     var stream = xev.Stream.initFd(pty_fds.write);
@@ -203,7 +216,14 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
     // Quit our read thread after exiting the subprocess so that
     // we don't get stuck waiting for data to stop flowing if it is
     // a particularly noisy process.
-    switch (posix.errno(posix.system.write(exec.read_thread_pipe, "x", 1))) {
+    if (comptime builtin.target.os.tag == .windows) {
+        if (windows.exp.kernel32.SetEvent(exec.read_thread_pipe) == windows.FALSE) {
+            log.warn(
+                "error signaling read thread quit event err={}",
+                .{windows.GetLastError()},
+            );
+        }
+    } else switch (posix.errno(posix.system.write(exec.read_thread_pipe, "x", 1))) {
         .SUCCESS => {},
 
         // EPIPE means that our read thread is closed already, which is
@@ -214,16 +234,6 @@ pub fn threadExit(self: *Exec, td: *termio.Termio.ThreadData) void {
             "error writing to read thread quit pipe err=E{s}",
             .{@tagName(e)},
         ),
-    }
-
-    if (comptime builtin.target.os.tag == .windows) {
-        // Interrupt the blocking read so the thread can see the quit message
-        if (windows.exp.kernel32.CancelIoEx(exec.read_thread_fd, null) == windows.FALSE) {
-            switch (windows.GetLastError()) {
-                .NOT_FOUND => {},
-                else => |err| log.warn("error interrupting read thread err={}", .{err}),
-            }
-        }
     }
 
     exec.read_thread.join();
@@ -547,7 +557,11 @@ pub const ThreadData = struct {
     termios_mode: ptypkg.Mode = .{},
 
     pub fn deinit(self: *ThreadData, alloc: Allocator) void {
-        _ = posix.system.close(self.read_thread_pipe);
+        if (comptime builtin.target.os.tag == .windows) {
+            _ = windows.exp.kernel32.CloseHandle(self.read_thread_pipe);
+        } else {
+            _ = posix.system.close(self.read_thread_pipe);
+        }
 
         // Clear our write pool. We know we aren't ever going to do
         // any more IO since we stop our data stream below so we can just
@@ -1113,6 +1127,15 @@ const Subprocess = struct {
     /// Called to notify that we exited externally so we can unset our
     /// running state.
     pub fn externalExit(self: *Subprocess) void {
+        if (comptime builtin.target.os.tag == .windows) {
+            if (self.process) |process| switch (process) {
+                .fork_exec => |cmd| if (cmd.pid) |pid| {
+                    _ = windows.exp.kernel32.CloseHandle(pid);
+                },
+                .flatpak => {},
+            };
+        }
+
         self.process = null;
     }
 
@@ -1165,11 +1188,13 @@ const Subprocess = struct {
 
     /// Kill the underlying subprocess. This sends a SIGHUP to the child
     /// process. This also waits for the command to exit and will return the
-    /// exit code.
+    /// exit code. On Windows this closes the process handle, so the command
+    /// can't be used after this.
     fn killCommand(command: *Command) !void {
         if (command.pid) |pid| {
             switch (builtin.target.os.tag) {
                 .windows => {
+                    defer _ = windows.exp.kernel32.CloseHandle(pid);
                     if (windows.exp.kernel32.TerminateProcess(pid, 0) == windows.FALSE) {
                         return windows.unexpectedError(windows.GetLastError());
                     }
@@ -1783,10 +1808,9 @@ pub const ReadThread = struct {
         return true;
     }
 
+    /// The quit event is owned by the caller, which must keep it open until
+    /// this returns.
     fn threadMainWindows(fd: posix.fd_t, io: *termio.Termio, quit: posix.fd_t) void {
-        // Always close our end of the pipe when we exit.
-        defer _ = posix.system.close(quit);
-
         // Setup our crash metadata
         crash.sentry.thread_state = .{
             .type = .io,
@@ -1794,42 +1818,87 @@ pub const ReadThread = struct {
         };
         defer crash.sentry.thread_state = null;
 
+        // Signaled whenever a read completes.
+        const read_event = windows.exp.kernel32.CreateEventW(
+            null,
+            windows.TRUE,
+            windows.FALSE,
+            null,
+        ) orelse {
+            log.err(
+                "read thread exiting, failed to create event err={}",
+                .{windows.GetLastError()},
+            );
+            return;
+        };
+        defer _ = windows.exp.kernel32.CloseHandle(read_event);
+
+        // If both are signaled then the wait returns the first, so quit must
+        // come first for us to stop while there is still output to read.
+        const events = [_]windows.HANDLE{ quit, read_event };
+
         var buf: [1024]u8 = undefined;
         while (true) {
-            while (true) {
-                var n: windows.DWORD = 0;
-                if (windows.exp.kernel32.ReadFile(fd, &buf, buf.len, &n, null) == windows.FALSE) {
-                    const err = windows.GetLastError();
-                    switch (err) {
-                        // Check for a quit signal
-                        .OPERATION_ABORTED => break,
+            var overlapped = std.mem.zeroes(windows.OVERLAPPED);
+            overlapped.hEvent = read_event;
+            if (windows.exp.kernel32.ReadFile(
+                fd,
+                &buf,
+                buf.len,
+                null,
+                &overlapped,
+            ) == windows.FALSE) switch (windows.GetLastError()) {
+                .IO_PENDING => {},
+                else => |err| return logReadErrorWindows(err),
+            };
 
-                        else => {
-                            log.err("io reader error err={}", .{err});
-                            unreachable;
-                        },
-                    }
-                }
-
-                @call(.always_inline, termio.Termio.processOutput, .{ io, buf[0..n] });
-
-                // See threadMainPosix: hand the renderer state mutex
-                // off if the renderer is waiting, since this loop
-                // would otherwise starve it under heavy output.
-                io.renderer_state.yieldToDemand(global.io());
-            }
-
-            var quit_bytes: windows.DWORD = 0;
-            if (windows.exp.kernel32.PeekNamedPipe(quit, null, 0, null, &quit_bytes, null) == windows.FALSE) {
+            // A read that completed immediately also signals its event, so
+            // we always wait. This is the only place we check for quit.
+            var n: windows.DWORD = 0;
+            const result = windows.exp.kernel32.WaitForMultipleObjects(
+                events.len,
+                &events,
+                windows.FALSE,
+                windows.INFINITE,
+            );
+            if (result != windows.WAIT_OBJECT_0 + 1) {
                 const err = windows.GetLastError();
-                log.err("quit pipe reader error err={}", .{err});
-                unreachable;
-            }
 
-            if (quit_bytes > 0) {
-                log.info("read thread got quit signal", .{});
+                // The read uses our stack so it must end before we return.
+                // It doesn't matter whether it is canceled or completes.
+                _ = windows.exp.kernel32.CancelIoEx(fd, &overlapped);
+                _ = windows.exp.kernel32.GetOverlappedResult(fd, &overlapped, &n, windows.TRUE);
+
+                if (result == windows.WAIT_OBJECT_0) {
+                    log.info("read thread got quit signal", .{});
+                } else {
+                    log.err("read thread exiting, wait failed err={}", .{err});
+                }
                 return;
             }
+
+            if (windows.exp.kernel32.GetOverlappedResult(
+                fd,
+                &overlapped,
+                &n,
+                windows.FALSE,
+            ) == windows.FALSE) return logReadErrorWindows(windows.GetLastError());
+
+            @call(.always_inline, termio.Termio.processOutput, .{ io, buf[0..n] });
+
+            // See threadMainPosix: hand the renderer state mutex
+            // off if the renderer is waiting, since this loop
+            // would otherwise starve it under heavy output.
+            io.renderer_state.yieldToDemand(global.io());
+        }
+    }
+
+    /// Log the error that ended the read thread, unless it only means that
+    /// the other end of the pty is closed.
+    fn logReadErrorWindows(err: windows.Win32Error) void {
+        switch (err) {
+            .BROKEN_PIPE, .HANDLE_EOF => {},
+            else => log.err("read thread exiting, read failed err={}", .{err}),
         }
     }
 };
@@ -2393,5 +2462,295 @@ test "init frees the env when it fails" {
             else => return err,
         };
         try testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
+    }
+}
+
+/// A termio running a real command in a real ConPTY, without a window or a
+/// renderer, for the tests that open and close it. It is opened and closed
+/// with the same threads and messages as a surface.
+const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
+    const Surface = @import("../Surface.zig");
+    const App = @import("../App.zig");
+
+    /// How long anything that must finish may take. This is far more than
+    /// needed so that only a hang exceeds it.
+    const timeout_ms = 15 * std.time.ms_per_s;
+
+    alloc: Allocator,
+    config: configpkg.Config,
+    rt_app: apprt.App,
+    app_mailbox: *App.Mailbox.Queue,
+    surface: Surface,
+    renderer_wakeup: xev.Async,
+    renderer_mailbox: *renderer.Thread.Mailbox,
+    renderer_mutex: std.Io.Mutex,
+    renderer_state: renderer.State,
+    io: termio.Termio,
+    io_thread: termio.Thread,
+
+    /// The thread the test started, and the event set when it finishes.
+    thr: ?std.Thread,
+    finished: std.Io.Event,
+
+    fn create(command: [:0]const u8) !*TestTermio {
+        const alloc = std.testing.allocator;
+
+        const self = try alloc.create(TestTermio);
+        errdefer alloc.destroy(self);
+        self.alloc = alloc;
+        self.thr = null;
+        self.finished = .unset;
+        self.rt_app = .{};
+        self.renderer_mutex = .init;
+
+        // Messages only carry the id of the surface.
+        self.surface = undefined;
+        self.surface.id = 1;
+
+        self.config = try .default(alloc);
+        errdefer self.config.deinit();
+        self.app_mailbox = try .create(alloc);
+        errdefer self.app_mailbox.destroy(alloc);
+        self.renderer_mailbox = try .create(alloc);
+        errdefer self.renderer_mailbox.destroy(alloc);
+        self.renderer_wakeup = try .init();
+        errdefer self.renderer_wakeup.deinit();
+        self.renderer_state = .{
+            .mutex = &self.renderer_mutex,
+            .terminal = &self.io.terminal,
+        };
+        self.io_thread = try .init(alloc);
+        errdefer self.io_thread.deinit();
+
+        var exec = try init(alloc, .{
+            .command = .{ .shell = command },
+            .env = try global.environMap(),
+            .shell_integration = .none,
+            .resources_dir = null,
+            .term = "xterm-ghostty",
+            .rt_pre_exec_info = .init(&self.config),
+            .rt_post_fork_info = .init(&self.config),
+        });
+        errdefer exec.deinit();
+        var mailbox = try termio.Mailbox.initSPSC(alloc);
+        errdefer mailbox.deinit(alloc);
+        var io_config = try termio.Termio.DerivedConfig.init(alloc, &self.config);
+        errdefer io_config.deinit();
+
+        try termio.Termio.init(&self.io, alloc, .{
+            .size = .{
+                .screen = .{ .width = 800, .height = 480 },
+                .cell = .{ .width = 10, .height = 20 },
+                .padding = .{},
+            },
+            .full_config = &self.config,
+            .config = io_config,
+            .backend = .{ .exec = exec },
+            .mailbox = mailbox,
+            .renderer_state = &self.renderer_state,
+            .renderer_wakeup = self.renderer_wakeup,
+            .renderer_mailbox = self.renderer_mailbox,
+            .surface_mailbox = .{
+                .surface = &self.surface,
+                .app = .{ .rt_app = &self.rt_app, .mailbox = self.app_mailbox },
+            },
+        });
+
+        return self;
+    }
+
+    /// Only valid once the started thread, if any, has finished.
+    fn destroy(self: *TestTermio) void {
+        const alloc = self.alloc;
+        self.io.deinit();
+        self.io_thread.deinit();
+        self.renderer_wakeup.deinit();
+        self.renderer_mailbox.destroy(alloc);
+        self.app_mailbox.destroy(alloc);
+        self.config.deinit();
+        alloc.destroy(self);
+    }
+
+    /// Run a function in a thread that waitFinished can wait for.
+    fn spawn(self: *TestTermio, comptime f: anytype, args: anytype) !void {
+        const main = struct {
+            fn main(t: *TestTermio, a: @TypeOf(args)) void {
+                @call(.auto, f, a);
+                t.finished.set(std.testing.io);
+            }
+        }.main;
+        self.thr = try std.Thread.spawn(.{}, main, .{ self, args });
+    }
+
+    /// Wait for the spawned thread to finish. If it hangs then this fails
+    /// and leaves the thread, and everything it uses, behind.
+    fn waitFinished(self: *TestTermio) !void {
+        const deadline: std.Io.Timeout = (std.Io.Timeout{ .duration = .{
+            .raw = .fromMilliseconds(timeout_ms),
+            .clock = .awake,
+        } }).toDeadline(std.testing.io);
+        while (!self.finished.isSet()) {
+            self.finished.waitTimeout(std.testing.io, deadline) catch |err| switch (err) {
+                error.Timeout => if (deadline.toDurationFromNow(std.testing.io).?.raw.toMilliseconds() <= 0)
+                    return error.ReadThreadHang,
+                else => return err,
+            };
+        }
+        self.thr.?.join();
+        self.thr = null;
+    }
+
+    fn open(command: [:0]const u8) !*TestTermio {
+        const self = try create(command);
+        errdefer self.destroy();
+        try self.spawn(termio.Thread.threadMain, .{ &self.io_thread, &self.io });
+        return self;
+    }
+
+    fn requestClose(self: *TestTermio) !void {
+        try self.io_thread.stop.notify();
+    }
+
+    fn close(self: *TestTermio) !void {
+        try self.requestClose();
+        try self.waitFinished();
+        self.destroy();
+    }
+
+    /// Wait until the screen contains the given text.
+    fn waitForText(self: *TestTermio, text: []const u8) !void {
+        var waited: usize = 0;
+        while (waited < timeout_ms) : (waited += 10) {
+            {
+                self.renderer_state.lockDemand(std.testing.io);
+                defer self.renderer_state.unlockDemand(std.testing.io);
+                const screen = try self.io.terminal.plainString(self.alloc);
+                defer self.alloc.free(screen);
+                if (std.mem.indexOf(u8, screen, text) != null) return;
+            }
+            try sleep(10);
+        }
+        return error.TextNotShown;
+    }
+
+    /// Wait until the surface is told that the command exited.
+    fn waitForChildExit(self: *TestTermio) !void {
+        var waited: usize = 0;
+        while (waited < timeout_ms) : (waited += 10) {
+            while (self.app_mailbox.pop(std.testing.io)) |msg| {
+                if (msg == .surface_message and
+                    msg.surface_message.message == .child_exited) return;
+            }
+            try sleep(10);
+        }
+        return error.ChildDidNotExit;
+    }
+
+    fn sleep(ms: i64) !void {
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(ms), .awake);
+    }
+};
+
+test "windows: closes while waiting for output" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const t: *TestTermio = try .open("cmd.exe");
+    try t.waitForText(">");
+    // The prompt is the last output, so the read thread goes back to waiting.
+    try TestTermio.sleep(200);
+    try t.close();
+}
+
+test "windows: closes while output is flooding" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const t: *TestTermio = try .open("cmd.exe /c dir /s C:\\Windows");
+    try t.waitForText("Directory");
+
+    // Close while the read thread is held up processing output, so that it
+    // has no read in progress that could be interrupted.
+    {
+        t.renderer_state.lockDemand(std.testing.io);
+        defer t.renderer_state.unlockDemand(std.testing.io);
+        try TestTermio.sleep(100);
+        try t.requestClose();
+        try TestTermio.sleep(100);
+    }
+    try t.close();
+}
+
+test "windows: closes after the shell exited by itself" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const t: *TestTermio = try .open("cmd.exe /c exit");
+    try t.waitForChildExit();
+    try t.close();
+}
+
+test "windows: read thread ends when the pty is closed first" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+    const kernel32 = windows.exp.kernel32;
+
+    const t: *TestTermio = try .create("cmd.exe");
+    const subprocess = &t.io.backend.exec.subprocess;
+    const fds = try subprocess.start(t.alloc);
+
+    // This is never signaled, so only the closed pty can end the thread.
+    const quit = kernel32.CreateEventW(null, windows.TRUE, windows.FALSE, null).?;
+    try t.spawn(ReadThread.threadMainWindows, .{ fds.read, &t.io, quit });
+    try t.waitForText(">");
+
+    subprocess.stop();
+    const pty = subprocess.pty.?;
+    subprocess.pty = null;
+    _ = kernel32.CloseHandle(pty.in_pipe_pty);
+    _ = kernel32.CloseHandle(pty.out_pipe_pty);
+    kernel32.ClosePseudoConsole(pty.pseudo_console);
+    try t.waitFinished();
+
+    _ = kernel32.CloseHandle(pty.in_pipe);
+    _ = kernel32.CloseHandle(pty.out_pipe);
+    _ = kernel32.CloseHandle(quit);
+    t.destroy();
+}
+
+test "windows: opening and closing repeatedly doesn't leak handles" {
+    if (comptime builtin.target.os.tag != .windows) return error.SkipZigTest;
+
+    const cycle = struct {
+        fn cycle(i: usize) !void {
+            const t: *TestTermio = try .open(switch (i % 3) {
+                0 => "cmd.exe",
+                1 => "cmd.exe /c dir /s C:\\Windows",
+                else => "cmd.exe /c exit",
+            });
+            switch (i % 3) {
+                0 => try t.waitForText(">"),
+                1 => try TestTermio.sleep(@intCast(i)),
+                else => try t.waitForChildExit(),
+            }
+            try t.close();
+        }
+    }.cycle;
+    const handleCount = struct {
+        fn handleCount() !windows.DWORD {
+            var count: windows.DWORD = 0;
+            if (windows.exp.kernel32.GetProcessHandleCount(
+                windows.GetCurrentProcess(),
+                &count,
+            ) == windows.FALSE) return windows.unexpectedError(windows.GetLastError());
+            return count;
+        }
+    }.handleCount;
+
+    // Some handles are created once and then kept, so don't count those.
+    for (0..6) |i| try cycle(i);
+
+    const before = try handleCount();
+    for (0..30) |i| try cycle(i);
+    const after = try handleCount();
+    if (after > before) {
+        std.debug.print("handles before={} after={}\n", .{ before, after });
+        return error.HandlesLeaked;
     }
 }

@@ -340,14 +340,11 @@ const WindowsPty = struct {
 
     pub const OpenError = error{Unexpected};
 
-    /// Open a new PTY with the given initial size.
-    pub fn open(size: winsize) OpenError!Pty {
-        var pty: Pty = undefined;
-
-        var pipe_path_buf: [128]u8 = undefined;
-        var pipe_path_buf_w: [128]u16 = undefined;
-        const pipe_path = std.mem.printSentinel(
-            &pipe_path_buf,
+    /// Write a pipe name that nothing in this process has used yet.
+    fn nextPipePath(buf_w: *[128]u16) [:0]const u16 {
+        var buf: [128]u8 = undefined;
+        const path = std.mem.printSentinel(
+            &buf,
             "\\\\.\\pipe\\LOCAL\\ghostty-pty-{d}-{d}",
             .{
                 windows.GetCurrentProcessId(),
@@ -356,12 +353,17 @@ const WindowsPty = struct {
             0,
         ) catch unreachable;
 
-        const pipe_path_w_len = std.unicode.utf8ToUtf16Le(
-            &pipe_path_buf_w,
-            pipe_path,
-        ) catch unreachable;
-        pipe_path_buf_w[pipe_path_w_len] = 0;
-        const pipe_path_w = pipe_path_buf_w[0..pipe_path_w_len :0];
+        const len = std.unicode.utf8ToUtf16Le(buf_w, path) catch unreachable;
+        buf_w[len] = 0;
+        return buf_w[0..len :0];
+    }
+
+    /// Open a new PTY with the given initial size.
+    pub fn open(size: winsize) OpenError!Pty {
+        var pty: Pty = undefined;
+
+        var in_path_buf: [128]u16 = undefined;
+        const in_path = nextPipePath(&in_path_buf);
 
         const security_attributes = windows.SECURITY_ATTRIBUTES{
             .nLength = @sizeOf(windows.SECURITY_ATTRIBUTES),
@@ -370,7 +372,7 @@ const WindowsPty = struct {
         };
 
         pty.in_pipe = windows.exp.kernel32.CreateNamedPipeW(
-            pipe_path_w.ptr,
+            in_path.ptr,
             windows.PIPE_ACCESS_OUTBOUND |
                 windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
                 windows.FILE_FLAG_OVERLAPPED,
@@ -388,7 +390,7 @@ const WindowsPty = struct {
 
         var security_attributes_read = security_attributes;
         pty.in_pipe_pty = windows.exp.kernel32.CreateFileW(
-            pipe_path_w.ptr,
+            in_path.ptr,
             windows.GENERIC_READ,
             0,
             &security_attributes_read,
@@ -416,13 +418,42 @@ const WindowsPty = struct {
         //     _ = windows.CloseHandle(pty.in_pipe);
         // }
 
-        if (windows.exp.kernel32.CreatePipe(&pty.out_pipe, &pty.out_pipe_pty, null, 0) == windows.FALSE) {
+        // The out_pipe is a named pipe for the same reason: the read thread
+        // uses overlapped reads so that it can also wait for its quit signal.
+        // The pseudo console requires a synchronous handle for its end.
+        var out_path_buf: [128]u16 = undefined;
+        const out_path = nextPipePath(&out_path_buf);
+        pty.out_pipe = windows.exp.kernel32.CreateNamedPipeW(
+            out_path.ptr,
+            windows.PIPE_ACCESS_INBOUND |
+                windows.FILE_FLAG_FIRST_PIPE_INSTANCE |
+                windows.FILE_FLAG_OVERLAPPED,
+            windows.PIPE_TYPE_BYTE,
+            1,
+            4096,
+            4096,
+            0,
+            &security_attributes,
+        );
+        if (pty.out_pipe == windows.INVALID_HANDLE_VALUE) {
             return windows.unexpectedError(windows.GetLastError());
         }
-        errdefer {
-            _ = windows.exp.kernel32.CloseHandle(pty.out_pipe);
-            _ = windows.exp.kernel32.CloseHandle(pty.out_pipe_pty);
+        errdefer _ = windows.exp.kernel32.CloseHandle(pty.out_pipe);
+
+        var security_attributes_write = security_attributes;
+        pty.out_pipe_pty = windows.exp.kernel32.CreateFileW(
+            out_path.ptr,
+            windows.GENERIC_WRITE,
+            0,
+            &security_attributes_write,
+            windows.OPEN_EXISTING,
+            windows.FILE_ATTRIBUTE_NORMAL,
+            null,
+        );
+        if (pty.out_pipe_pty == windows.INVALID_HANDLE_VALUE) {
+            return windows.unexpectedError(windows.GetLastError());
         }
+        errdefer _ = windows.exp.kernel32.CloseHandle(pty.out_pipe_pty);
 
         const SetHandleInformation = struct {
             fn f(hObject: windows.HANDLE) !void {

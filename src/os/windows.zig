@@ -9,6 +9,7 @@ const windows = std.os.windows;
 // external functions.
 
 // Utility functions
+pub const GetCurrentProcess = windows.GetCurrentProcess;
 pub const GetCurrentProcessId = windows.GetCurrentProcessId;
 pub const GetLastError = windows.GetLastError;
 pub const unexpectedError = windows.unexpectedError;
@@ -34,6 +35,7 @@ pub const UINT = windows.UINT;
 pub const ULONG = windows.ULONG;
 pub const ULONG_PTR = windows.ULONG_PTR;
 pub const UNICODE_STRING = windows.UNICODE_STRING;
+pub const Win32Error = windows.Win32Error;
 
 // Structs and opaque types
 pub const LPPROC_THREAD_ATTRIBUTE_LIST = ?*anyopaque;
@@ -92,12 +94,14 @@ pub const FILE_SHARE_READ = 0x00000001;
 pub const FILE_SHARE_WRITE = 0x00000002;
 pub const FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
 pub const GENERIC_READ = 0x80000000;
+pub const GENERIC_WRITE = 0x40000000;
 pub const HANDLE_FLAG_INHERIT = 0x00000001;
 pub const MEM_COMMIT = 0x1000;
 pub const MEM_RELEASE = 0x8000;
 pub const MEM_RESERVE = 0x2000;
 pub const OPEN_EXISTING = 3; // Known as FILE_OPEN in Windows docs
 pub const PAGE_READWRITE = 0x04;
+pub const PIPE_ACCESS_INBOUND = 0x00000001;
 pub const PIPE_ACCESS_OUTBOUND = 0x00000002;
 pub const PIPE_TYPE_BYTE = 0x00000000;
 pub const PROC_THREAD_ATTRIBUTE_ADDITIVE = 0x00040000;
@@ -108,6 +112,7 @@ pub const S_OK = 0;
 pub const SYNCHRONIZE = 0x00100000;
 pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
+pub const WAIT_OBJECT_0 = 0;
 
 /// IOCTL that fills the output buffer with bytes from the kernel CSPRNG
 /// behind `\Device\CNG` (what ProcessPrng and BCryptGenRandom draw from).
@@ -169,14 +174,6 @@ pub const exp = struct {
             cbSize: SIZE_T,
             lpPreviousValue: ?PVOID,
             lpReturnSize: ?*SIZE_T,
-        ) callconv(.winapi) BOOL;
-        pub extern "kernel32" fn PeekNamedPipe(
-            hNamedPipe: HANDLE,
-            lpBuffer: ?LPVOID,
-            nBufferSize: DWORD,
-            lpBytesRead: ?*DWORD,
-            lpTotalBytesAvail: ?*DWORD,
-            lpBytesLeftThisMessage: ?*DWORD,
         ) callconv(.winapi) BOOL;
         // Duplicated here because lpCommandLine is not marked optional in zig std
         pub extern "kernel32" fn CreateProcessW(
@@ -248,9 +245,30 @@ pub const exp = struct {
             hHandle: HANDLE,
             dwMilliseconds: DWORD,
         ) callconv(.winapi) DWORD;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-waitformultipleobjects
+        pub extern "kernel32" fn WaitForMultipleObjects(
+            nCount: DWORD,
+            lpHandles: [*]const HANDLE,
+            bWaitAll: BOOL,
+            dwMilliseconds: DWORD,
+        ) callconv(.winapi) DWORD;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createeventw
+        pub extern "kernel32" fn CreateEventW(
+            lpEventAttributes: ?*SECURITY_ATTRIBUTES,
+            bManualReset: BOOL,
+            bInitialState: BOOL,
+            lpName: ?LPCWSTR,
+        ) callconv(.winapi) ?HANDLE;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-setevent
+        pub extern "kernel32" fn SetEvent(hEvent: HANDLE) callconv(.winapi) BOOL;
         pub extern "kernel32" fn GetExitCodeProcess(
             hProcess: HANDLE,
             lpExitCode: *DWORD,
+        ) callconv(.winapi) BOOL;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-getprocesshandlecount
+        pub extern "kernel32" fn GetProcessHandleCount(
+            hProcess: HANDLE,
+            pdwHandleCount: *DWORD,
         ) callconv(.winapi) BOOL;
         pub extern "kernel32" fn TerminateProcess(
             hProcess: HANDLE,
@@ -259,6 +277,13 @@ pub const exp = struct {
         pub extern "kernel32" fn CancelIoEx(
             hFile: HANDLE,
             lpOverlapped: ?*OVERLAPPED,
+        ) callconv(.winapi) BOOL;
+        /// https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-getoverlappedresult
+        pub extern "kernel32" fn GetOverlappedResult(
+            hFile: HANDLE,
+            lpOverlapped: *OVERLAPPED,
+            lpNumberOfBytesTransferred: *DWORD,
+            bWait: BOOL,
         ) callconv(.winapi) BOOL;
         pub extern "kernel32" fn ReadFile(
             hFile: HANDLE,
