@@ -25,6 +25,12 @@ pub const WM_SHELL_EXITED = windows.WM_APP + 2;
 /// Posted to the window to ask the user about a clipboard request.
 pub const WM_CONFIRM_CLIPBOARD = windows.WM_APP + 3;
 
+/// Posted to the window to read the configuration again.
+pub const WM_RELOAD_CONFIG = windows.WM_APP + 4;
+
+/// Posted to the window to show the errors in the configuration.
+pub const WM_CONFIG_ERRORS = windows.WM_APP + 5;
+
 core_app: *CoreApp,
 
 /// The app configuration. The core reads this directly for app-scoped
@@ -72,6 +78,8 @@ pub fn run(self: *App) !void {
     // been opened in the background.
     if (user32.GetFocus() != surface.hwnd) surface.focusChanged(false);
 
+    self.reportConfigErrors();
+
     // This ends once the window is destroyed, which also deinitializes the
     // surface.
     var msg: windows.MSG = undefined;
@@ -114,6 +122,42 @@ pub fn tick(self: *App) void {
         // The tick stops at the first error, so come back for the rest.
         self.wakeup();
     };
+}
+
+/// Apply the configuration again, after reading it again unless this is a soft
+/// reload. If this fails, the old configuration is kept.
+pub fn reloadConfig(self: *App, target: apprt.Target, soft: bool) void {
+    self.tryReloadConfig(target, soft) catch |err| {
+        log.err("failed to reload the configuration err={}", .{err});
+    };
+}
+
+fn tryReloadConfig(self: *App, target: apprt.Target, soft: bool) !void {
+    var loaded: ?Config = if (soft) null else try Config.load(self.core_app.alloc);
+    defer if (loaded) |*config| config.deinit();
+    const config = if (loaded) |*config| config else &self.config;
+
+    // For the app, this comes back to us as `config_change`.
+    switch (target) {
+        .app => try self.core_app.updateConfig(self, config),
+        .surface => |surface| try surface.updateConfig(config),
+    }
+}
+
+/// Keep a copy of the new configuration, which may be the one we have.
+fn configChanged(self: *App, new: *const Config) Allocator.Error!void {
+    const copy = try new.clone(self.core_app.alloc);
+    self.config.deinit();
+    self.config = copy;
+    self.reportConfigErrors();
+}
+
+/// Log the errors in the configuration, if any, and show them to the user.
+fn reportConfigErrors(self: *App) void {
+    const errors = self.config._diagnostics.items();
+    if (errors.len == 0) return;
+    for (errors) |*err| log.warn("configuration error: {f}", .{err.*});
+    for (self.core_app.surfaces.items) |surface| surface.requestConfigErrors();
 }
 
 /// Perform an action requested by the core. Returns false for actions that
@@ -181,6 +225,31 @@ pub fn performAction(
             },
         },
 
+        .reload_config => {
+            // The core may be going through the actions of a keybinding, which
+            // belong to the configuration that this replaces. A soft reload
+            // never comes from a keybinding.
+            if (!value.soft) if (self.hwnd) |hwnd| {
+                if (!user32.PostMessageW(hwnd, WM_RELOAD_CONFIG, 0, 0).toBool()) {
+                    log.warn("failed to post reload err={}", .{windows.GetLastError()});
+                }
+                return true;
+            };
+            self.reloadConfig(target, value.soft);
+            return true;
+        },
+
+        .config_change => switch (target) {
+            .app => {
+                self.configChanged(value.config) catch |err| {
+                    log.err("failed to keep the new configuration err={}", .{err});
+                };
+                return true;
+            },
+            // The core and its renderer have applied it already.
+            .surface => return false,
+        },
+
         // Unimplemented
         .new_window,
         .new_tab,
@@ -227,8 +296,6 @@ pub fn performAction(
         .key_sequence,
         .key_table,
         .color_change,
-        .reload_config,
-        .config_change,
         .ring_bell,
         .selection_changed,
         .undo,

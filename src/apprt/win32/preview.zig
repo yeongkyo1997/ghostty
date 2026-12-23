@@ -1,14 +1,19 @@
-//! What the user sees of clipboard contents before they confirm a request.
-//! The contents can come from a program that wants to mislead the user, so
-//! this shows where it cuts text and which characters act on the terminal or
-//! change the order of the text.
+//! What dialogs show of text that isn't ours: clipboard contents before the
+//! user confirms a request, and configuration errors. The contents can come
+//! from a program that wants to mislead the user, so this shows where it cuts
+//! text and which characters act on the terminal or change the order of the
+//! text.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const cli = @import("../../cli.zig");
 const terminal = @import("../../terminal/main.zig");
 
 /// The dialog grows with its text, up to pushing its buttons off the screen.
 const max_lines = 10;
 const max_line_chars = 80;
+
+/// Errors contain paths, which can take up more than a line of the dialog.
+const max_error_chars = 200;
 
 /// Contents are anything with a `mime` and `data`. The first text is shown,
 /// which is also the one that gets on the clipboard. Of the rest, this only
@@ -45,6 +50,31 @@ pub fn format(alloc: Allocator, contents: anytype) Allocator.Error![]u8 {
     return out.toOwnedSlice();
 }
 
+/// Each error starts on a line of its own.
+pub fn formatErrors(alloc: Allocator, errors: []const cli.Diagnostic) Allocator.Error![]u8 {
+    var out: std.Io.Writer.Allocating = .init(alloc);
+    defer out.deinit();
+    const writer = &out.writer;
+
+    for (errors[0..@min(errors.len, max_lines)], 0..) |*err, i| {
+        const text = try alloc.print("{f}", .{err.*});
+        defer alloc.free(text);
+        const valid = try alloc.print("{f}", .{std.unicode.fmtUtf8(text)});
+        defer alloc.free(valid);
+        var line: std.Io.Writer.Allocating = .init(alloc);
+        defer line.deinit();
+        _ = writeLine(&line.writer, valid, max_error_chars) catch return error.OutOfMemory;
+        if (i > 0) writer.writeByte('\n') catch return error.OutOfMemory;
+        writeWrapped(writer, line.written()) catch return error.OutOfMemory;
+    }
+    if (errors.len > max_lines) writer.print(
+        "\n… {f}",
+        .{Count{ .n = errors.len - max_lines, .unit = "more error" }},
+    ) catch return error.OutOfMemory;
+
+    return out.toOwnedSlice();
+}
+
 fn writeText(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
     // The end of the last line isn't another line.
     const body = std.mem.cutSuffix(u8, text, "\r\n") orelse
@@ -58,7 +88,7 @@ fn writeText(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void 
         if (i > 0) try writer.writeByte('\n');
         const is_last = lines.peek() == null;
         const visible = if (is_last) line else std.mem.cutSuffix(u8, line, "\r") orelse line;
-        if (try writeLine(writer, visible)) cut = true;
+        if (try writeLine(writer, visible, max_line_chars)) cut = true;
     }
 
     const rest = lines.rest();
@@ -75,12 +105,12 @@ fn writeText(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void 
 }
 
 fn writeOther(writer: *std.Io.Writer, mime: []const u8, size: usize) std.Io.Writer.Error!void {
-    _ = try writeLine(writer, mime);
+    _ = try writeLine(writer, mime, max_line_chars);
     try writer.print(" ({f})", .{Count{ .n = size, .unit = "byte" }});
 }
 
 /// Returns whether the line was too long to write all of it.
-fn writeLine(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!bool {
+fn writeLine(writer: *std.Io.Writer, line: []const u8, max_chars: usize) std.Io.Writer.Error!bool {
     var len: usize = 0;
     var it = std.unicode.Utf8View.initUnchecked(line).iterator();
     while (it.nextCodepointSlice()) |slice| {
@@ -111,13 +141,32 @@ fn writeLine(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!bool 
             else => .{ slice, 1 },
         };
         len += chars;
-        if (len > max_line_chars) {
+        if (len > max_chars) {
             try writer.writeAll("…");
             return true;
         }
         try writer.writeAll(visible);
     }
     return false;
+}
+
+/// Break words that are too long for a line of the dialog, such as paths. The
+/// dialog only breaks lines between words, and cuts the rest off without a
+/// sign of it.
+fn writeWrapped(writer: *std.Io.Writer, line: []const u8) std.Io.Writer.Error!void {
+    var word_len: usize = 0;
+    var it = std.unicode.Utf8View.initUnchecked(line).iterator();
+    while (it.nextCodepointSlice()) |char| {
+        if (std.mem.eql(u8, char, " ")) {
+            word_len = 0;
+        } else if (word_len == max_line_chars) {
+            try writer.writeByte('\n');
+            word_len = 1;
+        } else {
+            word_len += 1;
+        }
+        try writer.writeAll(char);
+    }
 }
 
 /// Formats as "1 line" or "1,234 lines".
@@ -228,4 +277,58 @@ test "contents that aren't text" {
         repeat("a (0 bytes)\n", 10) ++ "… 2 more formats",
         &@as([12]terminal.clipboard.Content, @splat(.{ .mime = "a", .data = "" })),
     );
+}
+
+fn testErrors(expected: []const u8, errors: []const cli.Diagnostic) !void {
+    const testing = std.testing;
+    const actual = try formatErrors(testing.allocator, errors);
+    defer testing.allocator.free(actual);
+    try testing.expectEqualStrings(expected, actual);
+}
+
+test "errors that fit" {
+    try testErrors(
+        "C:\\한글\\config:12:font-size: invalid value \"x\"\ncli:1:foo: unknown field\nno file",
+        &.{
+            .{
+                .location = .{ .file = .{ .path = "C:\\한글\\config", .line = 12 } },
+                .key = "font-size",
+                .message = "invalid value \"x\"",
+            },
+            .{ .location = .{ .cli = 1 }, .key = "foo", .message = "unknown field" },
+            .{ .message = "no file" },
+        },
+    );
+    try testErrors(
+        "a\na\na\na\na\na\na\na\na\na",
+        &@as([10]cli.Diagnostic, @splat(.{ .message = "a" })),
+    );
+}
+
+test "errors that are cut" {
+    try testErrors(
+        repeat("a\n", 10) ++ "… 1 more error",
+        &@as([11]cli.Diagnostic, @splat(.{ .message = "a" })),
+    );
+    try testErrors(
+        repeat("a\n", 10) ++ "… 1,234 more errors",
+        &@as([1244]cli.Diagnostic, @splat(.{ .message = "a" })),
+    );
+    try testErrors(repeat("한 ", 100) ++ "…\nb", &.{
+        .{ .message = repeat("한 ", 101) ++ "" },
+        .{ .message = "b" },
+    });
+}
+
+test "errors with words that don't fit on a line" {
+    try testErrors(
+        repeat("a", 80) ++ "\n" ++ repeat("a", 80) ++ "\nb " ++ repeat("한", 38) ++ "…",
+        &.{.{ .message = repeat("a", 160) ++ "b " ++ repeat("한", 39) }},
+    );
+    try testErrors(repeat("a", 80) ++ " b", &.{.{ .message = repeat("a", 80) ++ " b" }});
+}
+
+test "errors that contain anything" {
+    // One error stays one line.
+    try testErrors("a␊b␛<U+202E>\u{FFFD}", &.{.{ .message = "a\nb\x1b\u{202E}\xFF" }});
 }

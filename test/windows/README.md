@@ -52,6 +52,11 @@ Copies and pastes in a real Ghostty window with keys, OSC 52, and OSC 5522, on
 a clipboard of its own, and answers the dialogs that ask first. The top of the file says how to run it and what it
 can't check.
 
+## config.py
+
+Reloads the configuration of a real Ghostty window and answers the dialog about
+its errors. The top of the file says how to run it and what it can't check.
+
 ## ime.py
 
 Types Hangul with the Microsoft Korean IME in a real Ghostty window. This takes

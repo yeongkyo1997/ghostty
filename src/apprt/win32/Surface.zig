@@ -45,6 +45,9 @@ close_after_dialog: bool = false,
 /// the message for it arrives.
 confirmation: ?Confirmation = null,
 
+/// The errors in the configuration still have to be shown.
+config_errors_pending: bool = false,
+
 keyboard: key.Keyboard = .{},
 input_method: ime.Ime = .{},
 
@@ -180,6 +183,8 @@ fn wndProc(
         App.WM_CLOSE_REQUEST => self.closeRequested(),
         App.WM_SHELL_EXITED => self.shellExited(),
         App.WM_CONFIRM_CLIPBOARD => self.confirmClipboard(),
+        App.WM_RELOAD_CONFIG => self.app.reloadConfig(.app, false),
+        App.WM_CONFIG_ERRORS => self.showConfigErrors(),
 
         // The render thread draws, so just ask it for a frame.
         windows.WM_PAINT => {
@@ -755,7 +760,9 @@ fn shellExited(self: *Self) void {
 
 /// Whether a dialog is open or about to be.
 fn isAsking(self: *const Self) bool {
-    return self.dialog.isOpen() or self.confirmation != null;
+    return self.dialog.isOpen() or
+        self.confirmation != null or
+        self.config_errors_pending;
 }
 
 /// Show a dialog and wait for the answer. This must not be called from a
@@ -768,7 +775,61 @@ fn ask(self: *Self, options: Dialog.Options) Dialog.Response {
     }
     const response = self.dialog.show(self.hwnd, options);
     if (self.close_after_dialog) self.post(App.WM_SHELL_EXITED);
+    if (self.config_errors_pending) self.requestConfigErrors();
     return response;
+}
+
+/// Show the errors in the configuration as soon as no other dialog is in the
+/// way.
+pub fn requestConfigErrors(self: *Self) void {
+    // Without the message, nothing would ever reset this.
+    self.config_errors_pending = if (self.tryPost(App.WM_CONFIG_ERRORS)) true else |_| false;
+}
+
+fn showConfigErrors(self: *Self) void {
+    if (!self.config_errors_pending) return;
+
+    // `ask` posts this again once the dialog is gone.
+    if (self.dialog.isOpen()) return;
+
+    // The message for this one is already in the queue.
+    if (self.confirmation != null) return self.requestConfigErrors();
+
+    self.config_errors_pending = false;
+    const response = self.askConfigErrors() catch |err| {
+        log.warn("failed to show the configuration errors err={}", .{err});
+        return;
+    };
+    switch (response orelse return) {
+        .accept => self.app.reloadConfig(.app, false),
+        .cancel => {},
+    }
+}
+
+/// Returns null if there are no errors anymore.
+fn askConfigErrors(self: *Self) !?Dialog.Answer {
+    const errors = self.app.config._diagnostics.items();
+    if (errors.len == 0) return null;
+
+    var arena_state: std.heap.ArenaAllocator = .init(self.app.core_app.alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const body = try message.utf16Alloc(arena, try arena.print(
+        "One or more configuration errors were found. Please review the errors below, " ++
+            "and either reload your configuration or ignore these errors.\n\n{s}",
+        .{try preview.formatErrors(arena, errors)},
+    ));
+
+    return self.ask(.{
+        .title = L("Configuration Errors"),
+        .body = body,
+        .accept = L("Reload Configuration"),
+        .cancel = L("Ignore"),
+
+        // This can open while the user types. Ignoring is harmless then, while
+        // reloading would only show the same errors again.
+        .default = .cancel,
+    }).answer;
 }
 
 pub fn getTitle(self: *Self) ?[:0]const u8 {
