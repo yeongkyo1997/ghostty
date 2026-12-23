@@ -4072,6 +4072,11 @@ _conditional_set: std.EnumSet(conditional.Key) = .{},
 /// as loadTheme which has more details on why.
 _replay_steps: std.ArrayList(Replay.Step) = .empty,
 
+/// The path of a default configuration file that exists but couldn't be read,
+/// if any. Loading goes on without it, so an apprt that wants to keep its old
+/// configuration in this case has to check this.
+_unreadable_file: ?[]const u8 = null,
+
 /// Set to true if Ghostty was executed as xdg-terminal-exec on Linux.
 @"_xdg-terminal-exec": bool = false,
 
@@ -4284,6 +4289,10 @@ pub fn loadOptionalFile(
                 .{ err, path },
             );
 
+            // An empty file has nothing to read.
+            if (err != error.FileIsEmpty) self._unreadable_file =
+                self._arena.?.allocator().dupe(u8, path) catch "configuration file";
+
             return .@"error";
         },
     }
@@ -4469,6 +4478,7 @@ pub fn loadCliArgs(self: *Config, alloc_gpa: Allocator) !void {
     // replay the steps up to this point so that we can rebuild
     // the config without it.
     if (!self.@"config-default-files") reload: {
+        self._unreadable_file = null;
         const replay_len_end = self._replay_steps.items.len;
         if (replay_len_end == replay_len_start) break :reload;
         log.info("config-default-files unset, discarding configuration from default files", .{});
@@ -5262,13 +5272,18 @@ pub fn shallowClone(self: *const Config, alloc_gpa: Allocator) Config {
 }
 
 /// Create a copy of the metadata of this configuration but without
-/// the actual values. Metadata includes conditional state.
+/// the actual values. Metadata includes conditional state and whether a
+/// default file couldn't be read.
 pub fn cloneEmpty(
     self: *const Config,
     alloc_gpa: Allocator,
 ) Allocator.Error!Config {
     var result = try default(alloc_gpa);
+    errdefer result.deinit();
     result._conditional_state = self._conditional_state;
+    if (self._unreadable_file) |path| {
+        result._unreadable_file = try result._arena.?.allocator().dupe(u8, path);
+    }
     return result;
 }
 

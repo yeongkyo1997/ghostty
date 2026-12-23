@@ -808,7 +808,7 @@ fn showConfigErrors(self: *Self) void {
 
 /// Returns null if there are no errors anymore.
 fn askConfigErrors(self: *Self) !?Dialog.Answer {
-    const errors = self.app.config._diagnostics.items();
+    const errors = self.app.configErrors();
     if (errors.len == 0) return null;
 
     var arena_state: std.heap.ArenaAllocator = .init(self.app.core_app.alloc);
@@ -819,6 +819,7 @@ fn askConfigErrors(self: *Self) !?Dialog.Answer {
             "and either reload your configuration or ignore these errors.\n\n{s}",
         .{try preview.formatErrors(arena, errors)},
     ));
+    self.app.clearLoadError();
 
     return self.ask(.{
         .title = L("Configuration Errors"),

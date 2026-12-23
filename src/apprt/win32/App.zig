@@ -4,6 +4,7 @@ const App = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
+const cli = @import("../../cli.zig");
 const configpkg = @import("../../config.zig");
 const Config = configpkg.Config;
 const CoreApp = @import("../../App.zig");
@@ -37,6 +38,10 @@ core_app: *CoreApp,
 /// keybindings.
 config: Config,
 
+/// Why the configuration couldn't be read, until the user has seen it. This
+/// isn't in `config`, because that is still the old one then.
+load_error: ?cli.Diagnostic = null,
+
 /// The window that receives our wakeups. Only written while no other thread
 /// can call `wakeup`.
 hwnd: ?windows.HWND = null,
@@ -58,6 +63,7 @@ pub fn init(
         .core_app = core_app,
         .config = try Config.load(core_app.alloc),
     };
+    if (self.config._unreadable_file) |path| self.setLoadError("can't read {s}", .{path});
 }
 
 pub fn run(self: *App) !void {
@@ -97,6 +103,7 @@ pub fn run(self: *App) !void {
 }
 
 pub fn terminate(self: *App) void {
+    self.clearLoadError();
     self.config.deinit();
 }
 
@@ -125,16 +132,26 @@ pub fn tick(self: *App) void {
 }
 
 /// Apply the configuration again, after reading it again unless this is a soft
-/// reload. If this fails, the old configuration is kept.
+/// reload. If this fails, the old configuration is kept and the user is told.
 pub fn reloadConfig(self: *App, target: apprt.Target, soft: bool) void {
     self.tryReloadConfig(target, soft) catch |err| {
-        log.err("failed to reload the configuration err={}", .{err});
+        // The reason is set already if it is a file.
+        if (err != error.UnreadableFile)
+            self.setLoadError("failed to reload the configuration: {t}", .{err});
+        self.reportConfigErrors();
     };
 }
 
 fn tryReloadConfig(self: *App, target: apprt.Target, soft: bool) !void {
     var loaded: ?Config = if (soft) null else try Config.load(self.core_app.alloc);
     defer if (loaded) |*config| config.deinit();
+    if (loaded) |*config| {
+        if (config._unreadable_file) |path| {
+            self.setLoadError("can't read {s}", .{path});
+            return error.UnreadableFile;
+        }
+        self.clearLoadError();
+    }
     const config = if (loaded) |*config| config else &self.config;
 
     // For the app, this comes back to us as `config_change`.
@@ -152,9 +169,31 @@ fn configChanged(self: *App, new: *const Config) Allocator.Error!void {
     self.reportConfigErrors();
 }
 
+fn setLoadError(self: *App, comptime fmt: []const u8, args: anytype) void {
+    self.clearLoadError();
+    const text = self.core_app.alloc.printSentinel(fmt, args, 0) catch |err| {
+        log.err("failed to keep a configuration error err={}", .{err});
+        return;
+    };
+    self.load_error = .{ .message = text };
+}
+
+/// Forget why the configuration couldn't be read.
+pub fn clearLoadError(self: *App) void {
+    if (self.load_error) |err| self.core_app.alloc.free(err.message);
+    self.load_error = null;
+}
+
+/// What to tell the user about the configuration. If it couldn't be read, the
+/// errors in the one that is in use don't matter.
+pub fn configErrors(self: *const App) []const cli.Diagnostic {
+    if (self.load_error) |*err| return err[0..1];
+    return self.config._diagnostics.items();
+}
+
 /// Log the errors in the configuration, if any, and show them to the user.
 fn reportConfigErrors(self: *App) void {
-    const errors = self.config._diagnostics.items();
+    const errors = self.configErrors();
     if (errors.len == 0) return;
     for (errors) |*err| log.warn("configuration error: {f}", .{err.*});
     for (self.core_app.surfaces.items) |surface| surface.requestConfigErrors();

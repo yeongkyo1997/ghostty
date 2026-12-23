@@ -12,10 +12,13 @@ because Windows doesn't draw there.
 """
 
 import argparse
+import ctypes as c
 import os
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
+from ctypes import wintypes as w
 
 import close
 import keys
@@ -27,6 +30,26 @@ COMMA, H = (0xBC, 0x33), (0x48, 0x23)
 
 BUTTONS = ["Reload Configuration", "Ignore"]
 ERROR = "no-such-option = 1\n"
+
+
+kernel32 = c.WinDLL("kernel32", use_last_error=True)
+kernel32.CreateFileW.restype = w.HANDLE
+kernel32.CreateFileW.argtypes = [
+    w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p, w.DWORD, w.DWORD, w.HANDLE]
+kernel32.CloseHandle.argtypes = [w.HANDLE]
+
+
+@contextmanager
+def locked(path):
+    """Open the file without letting anyone else read it."""
+    # GENERIC_READ, OPEN_EXISTING
+    handle = kernel32.CreateFileW(path, 0x80000000, 0, None, 3, 0, None)
+    if handle == w.HANDLE(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        yield
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 class Test:
@@ -48,6 +71,8 @@ class Test:
         self.report(name, actual == expected, f": expected {expected!r}, got {actual!r}")
 
     def asked(self, name):
+        # Ghostty tries for a few seconds to open a locked file.
+        keys.wait_for(lambda: close.dialogs(self.window), 10)
         dialog = self.closer.dialog()
         labels = dialog and close.buttons(dialog)
         self.report(name, labels == BUTTONS, f": got {labels!r}")
@@ -130,6 +155,27 @@ def run(test):
     test.report("the shell exits behind the errors", code == 0, f": exit code {code}")
 
 
+def unreadable(test):
+    """The file is in the default place, and a theme is set by an option, which
+    makes the configuration load twice."""
+    test.title("the default file is applied", "default")
+    test.write("title = changed\n")
+    with locked(test.path):
+        test.reload()
+        dialog = test.asked("a file that can't be read is shown")
+        test.title("the old configuration is kept", "default")
+        test.report("the button closes the dialog", test.click_reload(dialog))
+        test.asked("the button shows that it still can't be read")
+        test.title("the old configuration is still kept", "default")
+    test.closer.accept(close.dialogs(test.window)[0])
+    test.title("the button applies the file once it can be read", "changed")
+    test.report("nothing is shown then", test.closer.dialog_gone() and test.closer.stays_open())
+
+    test.write("title = again\n")
+    test.reload()
+    test.title("a reload works after that", "again")
+
+
 def main(exe):
     checks = keys.Checks(None, False)
     with tempfile.TemporaryDirectory() as directory:
@@ -138,6 +184,26 @@ def main(exe):
             f.write("title = start\n" + ERROR)
         with close.open_window(exe, f"--config-file={path}") as window:
             run(Test(window, checks, path))
+
+        os.environ["XDG_CONFIG_HOME"] = directory
+        os.mkdir(os.path.join(directory, "ghostty"))
+        path = os.path.join(directory, "ghostty", "config.ghostty")
+        theme = os.path.join(directory, "theme")
+        with open(theme, "w") as f:
+            f.write("background = 000000\n")
+        options = "--config-default-files=true", f"--theme={theme}"
+        with open(path, "w") as f:
+            f.write("title = default\n")
+        with close.open_window(exe, *options) as window:
+            unreadable(Test(window, checks, path))
+        with locked(path), close.open_window(exe, *options) as window:
+            test = Test(window, checks, path)
+            test.asked("a file that can't be read at the start is shown")
+            test.closer.answer(0x0D)
+            test.ignored("Enter ignores that")
+        with locked(path), close.open_window(exe) as window:
+            checks.report("a default file that isn't used isn't shown",
+                          close.Closer(window).stays_open())
     print(f"{checks.failed} failed" if checks.failed else "all passed")
     return 1 if checks.failed else 0
 
