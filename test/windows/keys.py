@@ -213,19 +213,19 @@ class Checks:
     def __init__(self, window, visible):
         self.window, self.visible, self.failed = window, visible, 0
 
-    def _report(self, name, ok, detail=""):
+    def report(self, name, ok, detail=""):
         self.failed += not ok
         print(f"{'ok  ' if ok else 'FAIL'} {name}{'' if ok else detail}")
 
     def typed(self, name, expected):
         actual = self.window.typed()
-        self._report(name, actual == expected, f": expected {expected!r}, got {actual!r}")
+        self.report(name, actual == expected, f": expected {expected!r}, got {actual!r}")
 
     def looks(self, name, picture, same):
         if not self.visible:
             return
         ok = wait_for(lambda: (self.window.picture() == picture) == same, 2)
-        self._report(name, ok)
+        self.report(name, ok)
 
 
 def run(window, visible, german, us):
@@ -333,13 +333,13 @@ def on_own_desktop(exe):
         user32.CloseDesktop(desktop)
 
 
-def main(exe, visible):
-    user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
+@contextmanager
+def open_window(exe):
+    """Open a Ghostty window that records what its shell gets. Shares the input
+    state of its thread, so that we can say what has the focus and which keys
+    are held."""
     me = c.WinDLL("kernel32").GetCurrentThreadId()
-    with (
-        tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory,
-        keyboard_layouts("00000407", "00000409") as (german, us),
-    ):
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         output = os.path.join(directory, "typed")
         with open(os.path.join(directory, "log"), "wb") as log:
             process = subprocess.Popen([
@@ -351,11 +351,10 @@ def main(exe, visible):
             ], stderr=log)
         try:
             window = Window(process, output)
-            # Sharing the input state lets us say which keys are held.
             if not user32.AttachThreadInput(me, window.thread, True):
                 raise RuntimeError("failed to attach to the window")
             try:
-                failed = run(window, visible, german, us)
+                yield window
             finally:
                 user32.AttachThreadInput(me, window.thread, False)
             user32.PostMessageW(window.hwnd, WM_CLOSE, 0, 0)
@@ -364,6 +363,15 @@ def main(exe, visible):
             if process.poll() is None:
                 process.kill()
                 process.wait()
+
+
+def main(exe, visible):
+    user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
+    with (
+        keyboard_layouts("00000407", "00000409") as (german, us),
+        open_window(exe) as window,
+    ):
+        failed = run(window, visible, german, us)
     print(f"{failed} failed" if failed else "all passed")
     if not visible:
         print("not checked without --visible: what the window shows")

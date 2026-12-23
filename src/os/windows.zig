@@ -27,6 +27,7 @@ pub const HCURSOR = windows.HCURSOR;
 pub const HDC = windows.HDC;
 pub const HICON = windows.HICON;
 pub const HINSTANCE = windows.HINSTANCE;
+pub const HIMC = *align(1) const anyopaque;
 pub const HKL = *align(1) const anyopaque;
 pub const HMONITOR = *align(1) const anyopaque;
 pub const HPCON = windows.LPVOID;
@@ -85,6 +86,17 @@ pub const RECT = extern struct {
     top: c_long,
     right: c_long,
     bottom: c_long,
+};
+pub const CANDIDATEFORM = extern struct {
+    dwIndex: DWORD,
+    dwStyle: DWORD,
+    ptCurrentPos: POINT,
+    rcArea: RECT,
+};
+pub const COMPOSITIONFORM = extern struct {
+    dwStyle: DWORD,
+    ptCurrentPos: POINT,
+    rcArea: RECT,
 };
 pub const MSG = extern struct {
     hwnd: ?HWND,
@@ -164,6 +176,9 @@ pub const FALSE: windows.BOOL = .fromBool(false);
 pub const TRUE: windows.BOOL = .fromBool(true);
 
 // Bit-field and enum constant values
+pub const CFS_EXCLUDE = 0x0080;
+pub const CFS_POINT = 0x0002;
+pub const CPS_COMPLETE = 0x0001;
 pub const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 pub const CS_OWNDC = 0x0020;
 pub const CW_USEDEFAULT: c_int = std.math.minInt(c_int);
@@ -185,17 +200,21 @@ pub const FILE_SHARE_DELETE = 0x00000004;
 pub const FILE_SHARE_READ = 0x00000001;
 pub const FILE_SHARE_WRITE = 0x00000002;
 pub const FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
+pub const GCS_COMPSTR = 0x0008;
+pub const GCS_RESULTSTR = 0x0800;
 pub const GENERIC_READ = 0x80000000;
 pub const GENERIC_WRITE = 0x40000000;
 pub const GWLP_USERDATA = -21;
 pub const GWL_STYLE = -16;
 pub const HANDLE_FLAG_INHERIT = 0x00000001;
+pub const ISC_SHOWUICOMPOSITIONWINDOW = 0x80000000;
 pub const MAPVK_VK_TO_VSC_EX = 4;
 pub const MEM_COMMIT = 0x1000;
 pub const MEM_RELEASE = 0x8000;
 pub const MEM_RESERVE = 0x2000;
 pub const MNC_CLOSE = 1;
 pub const MONITOR_DEFAULTTONEAREST = 0x00000002;
+pub const NI_COMPOSITIONSTR = 0x0015;
 pub const OPEN_EXISTING = 3; // Known as FILE_OPEN in Windows docs
 pub const PAGE_READWRITE = 0x04;
 pub const PFD_DOUBLEBUFFER = 0x00000001;
@@ -264,20 +283,29 @@ pub const WM_CHAR = 0x0102;
 pub const WM_CLOSE = 0x0010;
 pub const WM_DEADCHAR = 0x0103;
 pub const WM_DESTROY = 0x0002;
+pub const WM_IME_COMPOSITION = 0x010F;
+pub const WM_IME_ENDCOMPOSITION = 0x010E;
+pub const WM_IME_SETCONTEXT = 0x0281;
+pub const WM_IME_STARTCOMPOSITION = 0x010D;
 pub const WM_INPUTLANGCHANGE = 0x0051;
 pub const WM_KEYDOWN = 0x0100;
 pub const WM_KEYFIRST = 0x0100;
 pub const WM_KEYLAST = 0x0109;
 pub const WM_KEYUP = 0x0101;
 pub const WM_KILLFOCUS = 0x0008;
+pub const WM_LBUTTONDOWN = 0x0201;
+pub const WM_MBUTTONDOWN = 0x0207;
 pub const WM_MENUCHAR = 0x0120;
 pub const WM_PAINT = 0x000F;
+pub const WM_RBUTTONDOWN = 0x0204;
 pub const WM_SETFOCUS = 0x0007;
 pub const WM_SIZE = 0x0005;
 pub const WM_SYSCHAR = 0x0106;
 pub const WM_SYSDEADCHAR = 0x0107;
 pub const WM_SYSKEYDOWN = 0x0104;
 pub const WM_SYSKEYUP = 0x0105;
+pub const WM_TIMER = 0x0113;
+pub const WM_XBUTTONDOWN = 0x020B;
 pub const WS_OVERLAPPED = 0x00000000;
 pub const WS_OVERLAPPEDWINDOW = 0x00CF0000;
 
@@ -555,6 +583,13 @@ pub const exp = struct {
             wFlags: UINT,
             dwhkl: ?HKL,
         ) callconv(.winapi) c_int;
+        pub extern "user32" fn SetTimer(
+            hWnd: ?HWND,
+            nIDEvent: usize,
+            uElapse: UINT,
+            lpTimerFunc: ?*const anyopaque,
+        ) callconv(.winapi) usize;
+        pub extern "user32" fn KillTimer(hWnd: ?HWND, uIDEvent: usize) callconv(.winapi) BOOL;
         pub extern "user32" fn GetWindowPlacement(
             hWnd: HWND,
             lpwndpl: *WINDOWPLACEMENT,
@@ -608,6 +643,30 @@ pub const exp = struct {
             ppfd: *const PIXELFORMATDESCRIPTOR,
         ) callconv(.winapi) BOOL;
         pub extern "gdi32" fn SwapBuffers(hdc: HDC) callconv(.winapi) BOOL;
+    };
+    pub const imm32 = struct {
+        pub extern "imm32" fn ImmGetContext(hWnd: HWND) callconv(.winapi) ?HIMC;
+        pub extern "imm32" fn ImmReleaseContext(hWnd: HWND, hIMC: HIMC) callconv(.winapi) BOOL;
+        pub extern "imm32" fn ImmGetCompositionStringW(
+            hIMC: HIMC,
+            dwIndex: DWORD,
+            lpBuf: ?*anyopaque,
+            dwBufLen: DWORD,
+        ) callconv(.winapi) c_long;
+        pub extern "imm32" fn ImmNotifyIME(
+            hIMC: HIMC,
+            dwAction: DWORD,
+            dwIndex: DWORD,
+            dwValue: DWORD,
+        ) callconv(.winapi) BOOL;
+        pub extern "imm32" fn ImmSetCandidateWindow(
+            hIMC: HIMC,
+            lpCandidate: *const CANDIDATEFORM,
+        ) callconv(.winapi) BOOL;
+        pub extern "imm32" fn ImmSetCompositionWindow(
+            hIMC: HIMC,
+            lpCompForm: *const COMPOSITIONFORM,
+        ) callconv(.winapi) BOOL;
     };
     pub const dwmapi = struct {
         pub extern "dwmapi" fn DwmFlush() callconv(.winapi) HRESULT;

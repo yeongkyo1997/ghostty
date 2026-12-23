@@ -10,6 +10,7 @@ const user32 = windows.exp.user32;
 const input = @import("../../input.zig");
 const CoreSurface = @import("../../Surface.zig");
 const App = @import("App.zig");
+const ime = @import("ime.zig");
 const key = @import("key.zig");
 const message = @import("message.zig");
 
@@ -29,6 +30,7 @@ size: apprt.SurfaceSize,
 title: ?[:0]const u8 = null,
 
 keyboard: key.Keyboard = .{},
+input_method: ime.Ime = .{},
 
 /// The dead keys that make up `keyboard.accent`. It takes more than one if the
 /// layout has accents that are typed with several dead keys. This is stale if
@@ -156,9 +158,13 @@ fn wndProc(
             };
         },
 
-        windows.WM_SIZE => self.sizeChanged(message.clientSize(wparam, lparam)),
+        windows.WM_SIZE => {
+            self.sizeChanged(message.clientSize(wparam, lparam));
+            self.updateImeCursor();
+        },
         windows.WM_SETFOCUS => self.focusChanged(true),
         windows.WM_KILLFOCUS => {
+            ime.Ime.complete(hwnd);
             self.dropDeadKey();
             self.focusChanged(false);
         },
@@ -173,6 +179,33 @@ fn wndProc(
         windows.WM_SYSKEYDOWN,
         windows.WM_SYSKEYUP,
         => return self.keyMessage(msg, wparam, lparam),
+
+        windows.WM_IME_SETCONTEXT => return user32.DefWindowProcW(
+            hwnd,
+            msg,
+            wparam,
+            ime.contextFlags(lparam),
+        ),
+        windows.WM_IME_STARTCOMPOSITION => {
+            self.input_method.start(hwnd);
+            self.updateImeCursor();
+        },
+        windows.WM_IME_COMPOSITION,
+        windows.WM_IME_ENDCOMPOSITION,
+        => self.imeMessage(msg, lparam),
+        windows.WM_TIMER => switch (wparam) {
+            ime.Ime.timer_id => self.updateImeCursor(),
+            else => return user32.DefWindowProcW(hwnd, msg, wparam, lparam),
+        },
+
+        windows.WM_LBUTTONDOWN,
+        windows.WM_RBUTTONDOWN,
+        windows.WM_MBUTTONDOWN,
+        windows.WM_XBUTTONDOWN,
+        => {
+            ime.Ime.complete(hwnd);
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
 
         // Without this, a key that isn't in an open menu makes a sound.
         windows.WM_MENUCHAR => return windows.MNC_CLOSE << 16,
@@ -351,6 +384,52 @@ fn showPreedit(self: *Self, text: ?[]const u8) void {
     self.core_surface.preeditCallback(text) catch |err| {
         log.warn("error in preedit callback err={}", .{err});
     };
+}
+
+/// Type what an input method commits and show what it is composing.
+fn imeMessage(self: *Self, msg: windows.UINT, lparam: windows.LPARAM) void {
+    var arena_state: std.heap.ArenaAllocator = .init(self.app.core_app.alloc);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    self.applyImeMessage(arena, msg, lparam) catch |err| {
+        log.warn("error handling input method message err={}", .{err});
+    };
+}
+
+fn applyImeMessage(
+    self: *Self,
+    arena: std.mem.Allocator,
+    msg: windows.UINT,
+    lparam: windows.LPARAM,
+) !void {
+    const update = try self.input_method.message(arena, self.hwnd, msg, lparam);
+
+    if (update.commit) |text| {
+        const utf8 = try arena.print("{f}", .{std.unicode.fmtUtf16Le(text)});
+        const effect = self.core_surface.keyCallback(ime.commitEvent(utf8)) catch |err| effect: {
+            log.warn("error handling committed text err={}", .{err});
+            break :effect .ignored;
+        };
+        if (effect == .closed) return;
+    }
+
+    switch (update.preedit) {
+        .keep => {},
+        .clear => self.showPreedit(null),
+        .show => |text| self.showPreedit(
+            try arena.print("{f}", .{std.unicode.fmtUtf16Le(text)}),
+        ),
+    }
+    self.updateImeCursor();
+}
+
+/// Tell the input method where the cursor is, if that changed.
+fn updateImeCursor(self: *Self) void {
+    self.input_method.setCursor(self.hwnd, ime.cursorRect(
+        self.core_surface.imePointScaled(.{ .x = 1, .y = 1 }),
+        self.core_surface.size.cell.width,
+    ));
 }
 
 /// Forget a dead key that is waiting for the next character, so that its

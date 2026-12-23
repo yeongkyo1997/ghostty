@@ -68,8 +68,8 @@ pub const Keyboard = struct {
     /// press.
     high_surrogate: ?u16 = null,
 
-    /// The keys that started or canceled a dead key when they were last
-    /// pressed, by the same index as `pressed_chars`.
+    /// The keys that started or canceled a dead key, or that an input method
+    /// used, when they were last pressed, by the same index as `pressed_chars`.
     pressed_composing: std.StaticBitSet(0x300) = .empty,
 
     /// The accent of the dead key that Windows will combine with the next
@@ -124,9 +124,6 @@ pub const Keyboard = struct {
     /// cancels it, are composing, so the core sends nothing for them. The text
     /// of a dead key press is the accent to show.
     pub fn event(self: *Keyboard, msg: Message) ?input.KeyEvent {
-        // An input method is using the key.
-        if (msg.vk == windows.VK_PROCESSKEY) return null;
-
         const action: input.Action = if (msg.info.up)
             .release
         else if (msg.info.was_down)
@@ -138,6 +135,14 @@ pub const Keyboard = struct {
             0x200 | (msg.vk & 0xFF)
         else
             @as(u16, @intFromBool(msg.info.extended)) << 8 | msg.info.scan_code;
+
+        // An input method is using the key. Its release has the real virtual
+        // key, so remember not to send that one either.
+        if (msg.vk == windows.VK_PROCESSKEY) {
+            self.pressed_composing.setValue(index, true);
+            return null;
+        }
+
         const pressed_char = &self.pressed_chars[index];
         if (action != .release) {
             self.pressed_composing.setValue(index, msg.dead_char != null or msg.cancels_accent);
@@ -714,6 +719,27 @@ test "keys used by an input method" {
     try expectBytes(test_win32, &.{
         .{ .vk = 0xE5, .info = .{ .scan_code = 0x22 }, .chars_unmodified = &.{'g'} },
     }, "");
+
+    // Its release comes with the real key, which was never pressed for the
+    // shell.
+    const release: Message = .{
+        .vk = 'G',
+        .info = .{ .scan_code = 0x22, .was_down = true, .up = true },
+        .chars_unmodified = &.{'g'},
+    };
+    for ([_]input.key_encode.Options{ test_win32, test_kitty }) |opts| {
+        try expectBytes(opts, &.{
+            .{ .vk = 0xE5, .info = .{ .scan_code = 0x22 }, .chars_unmodified = &.{'g'} },
+            release,
+        }, "");
+    }
+
+    // The input method gives a key back after it committed the text.
+    try expectBytes(test_win32, &.{
+        .{ .vk = 0xE5, .info = .{ .scan_code = 0x39 } },
+        .{ .vk = 0x20, .info = .{ .scan_code = 0x39 }, .chars = &.{' '}, .chars_unmodified = &.{' '} },
+        .{ .vk = 0x20, .info = .{ .scan_code = 0x39, .was_down = true, .up = true }, .chars_unmodified = &.{' '} },
+    }, "\x1b[32;57;32;1;0;1_\x1b[32;57;32;0;0;1_");
 }
 
 test "keypad" {
