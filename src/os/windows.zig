@@ -27,6 +27,8 @@ pub const HCURSOR = windows.HCURSOR;
 pub const HDC = windows.HDC;
 pub const HICON = windows.HICON;
 pub const HINSTANCE = windows.HINSTANCE;
+pub const HKL = *align(1) const anyopaque;
+pub const HMONITOR = *align(1) const anyopaque;
 pub const HPCON = windows.LPVOID;
 pub const HRESULT = c_long;
 pub const HWND = windows.HWND;
@@ -91,6 +93,20 @@ pub const MSG = extern struct {
     lParam: LPARAM,
     time: DWORD,
     pt: POINT,
+};
+pub const MONITORINFO = extern struct {
+    cbSize: DWORD = @sizeOf(MONITORINFO),
+    rcMonitor: RECT,
+    rcWork: RECT,
+    dwFlags: DWORD,
+};
+pub const WINDOWPLACEMENT = extern struct {
+    length: UINT = @sizeOf(WINDOWPLACEMENT),
+    flags: UINT,
+    showCmd: UINT,
+    ptMinPosition: POINT,
+    ptMaxPosition: POINT,
+    rcNormalPosition: RECT,
 };
 pub const WNDPROC = *const fn (HWND, UINT, WPARAM, LPARAM) callconv(.winapi) LRESULT;
 pub const WNDCLASSEXW = extern struct {
@@ -172,10 +188,14 @@ pub const FILE_SYNCHRONOUS_IO_NONALERT = 0x00000020;
 pub const GENERIC_READ = 0x80000000;
 pub const GENERIC_WRITE = 0x40000000;
 pub const GWLP_USERDATA = -21;
+pub const GWL_STYLE = -16;
 pub const HANDLE_FLAG_INHERIT = 0x00000001;
+pub const MAPVK_VK_TO_VSC_EX = 4;
 pub const MEM_COMMIT = 0x1000;
 pub const MEM_RELEASE = 0x8000;
 pub const MEM_RESERVE = 0x2000;
+pub const MNC_CLOSE = 1;
+pub const MONITOR_DEFAULTTONEAREST = 0x00000002;
 pub const OPEN_EXISTING = 3; // Known as FILE_OPEN in Windows docs
 pub const PAGE_READWRITE = 0x04;
 pub const PFD_DOUBLEBUFFER = 0x00000001;
@@ -186,6 +206,7 @@ pub const PIPE_ACCESS_INBOUND = 0x00000001;
 pub const PIPE_ACCESS_OUTBOUND = 0x00000002;
 pub const PIPE_TYPE_BYTE = 0x00000000;
 pub const PM_NOREMOVE = 0x0000;
+pub const PM_REMOVE = 0x0001;
 pub const PROC_THREAD_ATTRIBUTE_ADDITIVE = 0x00040000;
 pub const PROC_THREAD_ATTRIBUTE_INPUT = 0x00020000;
 pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
@@ -195,18 +216,63 @@ pub const S_OK = 0;
 pub const SIZE_MAXIMIZED = 2;
 pub const SIZE_MINIMIZED = 1;
 pub const SIZE_RESTORED = 0;
+pub const SWP_FRAMECHANGED = 0x0020;
+pub const SWP_NOMOVE = 0x0002;
+pub const SWP_NOOWNERZORDER = 0x0200;
+pub const SWP_NOSIZE = 0x0001;
+pub const SWP_NOZORDER = 0x0004;
 pub const SW_SHOWDEFAULT = 10;
 pub const SYNCHRONIZE = 0x00100000;
+/// ToUnicodeEx wFlags: don't change the state of the keyboard, such as a
+/// pending dead key.
+pub const TOUNICODE_KEEP_STATE = 0x4;
+pub const VK_CAPITAL = 0x14;
+pub const VK_CLEAR = 0x0C;
+pub const VK_CONTROL = 0x11;
+pub const VK_DELETE = 0x2E;
+pub const VK_DOWN = 0x28;
+pub const VK_END = 0x23;
+pub const VK_F4 = 0x73;
+pub const VK_HANGUL = 0x15;
+pub const VK_HANJA = 0x19;
+pub const VK_HOME = 0x24;
+pub const VK_INSERT = 0x2D;
+pub const VK_LCONTROL = 0xA2;
+pub const VK_LEFT = 0x25;
+pub const VK_LMENU = 0xA4;
+pub const VK_LSHIFT = 0xA0;
+pub const VK_LWIN = 0x5B;
+pub const VK_NEXT = 0x22;
+pub const VK_NUMLOCK = 0x90;
+pub const VK_PACKET = 0xE7;
+pub const VK_PRIOR = 0x21;
+pub const VK_PROCESSKEY = 0xE5;
+pub const VK_RCONTROL = 0xA3;
+pub const VK_RIGHT = 0x27;
+pub const VK_RMENU = 0xA5;
+pub const VK_RSHIFT = 0xA1;
+pub const VK_RWIN = 0x5C;
+pub const VK_SPACE = 0x20;
+pub const VK_UP = 0x26;
 pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
 pub const WAIT_OBJECT_0 = 0;
 pub const WM_APP = 0x8000;
+pub const WM_CHAR = 0x0102;
 pub const WM_CLOSE = 0x0010;
 pub const WM_DESTROY = 0x0002;
+pub const WM_KEYDOWN = 0x0100;
+pub const WM_KEYFIRST = 0x0100;
+pub const WM_KEYLAST = 0x0109;
+pub const WM_KEYUP = 0x0101;
 pub const WM_KILLFOCUS = 0x0008;
+pub const WM_MENUCHAR = 0x0120;
 pub const WM_PAINT = 0x000F;
 pub const WM_SETFOCUS = 0x0007;
 pub const WM_SIZE = 0x0005;
+pub const WM_SYSCHAR = 0x0106;
+pub const WM_SYSKEYDOWN = 0x0104;
+pub const WM_SYSKEYUP = 0x0105;
 pub const WS_OVERLAPPED = 0x00000000;
 pub const WS_OVERLAPPEDWINDOW = 0x00CF0000;
 
@@ -447,6 +513,7 @@ pub const exp = struct {
             wMsgFilterMax: UINT,
             wRemoveMsg: UINT,
         ) callconv(.winapi) BOOL;
+        pub extern "user32" fn TranslateMessage(lpMsg: *const MSG) callconv(.winapi) BOOL;
         pub extern "user32" fn DispatchMessageW(lpMsg: *const MSG) callconv(.winapi) LRESULT;
         pub extern "user32" fn PostMessageW(
             hWnd: ?HWND,
@@ -465,6 +532,48 @@ pub const exp = struct {
         pub extern "user32" fn GetClientRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn ValidateRect(hWnd: HWND, lpRect: ?*const RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;
+        pub extern "user32" fn GetKeyState(nVirtKey: c_int) callconv(.winapi) c_short;
+        pub extern "user32" fn GetKeyboardState(lpKeyState: *[256]u8) callconv(.winapi) BOOL;
+        pub extern "user32" fn GetKeyboardLayout(idThread: DWORD) callconv(.winapi) ?HKL;
+        pub extern "user32" fn MapVirtualKeyExW(
+            uCode: UINT,
+            uMapType: UINT,
+            dwhkl: ?HKL,
+        ) callconv(.winapi) UINT;
+        pub extern "user32" fn ToUnicodeEx(
+            wVirtKey: UINT,
+            wScanCode: UINT,
+            lpKeyState: *const [256]u8,
+            pwszBuff: [*]u16,
+            cchBuff: c_int,
+            wFlags: UINT,
+            dwhkl: ?HKL,
+        ) callconv(.winapi) c_int;
+        pub extern "user32" fn GetWindowPlacement(
+            hWnd: HWND,
+            lpwndpl: *WINDOWPLACEMENT,
+        ) callconv(.winapi) BOOL;
+        pub extern "user32" fn SetWindowPlacement(
+            hWnd: HWND,
+            lpwndpl: *const WINDOWPLACEMENT,
+        ) callconv(.winapi) BOOL;
+        pub extern "user32" fn SetWindowPos(
+            hWnd: HWND,
+            hWndInsertAfter: ?HWND,
+            X: c_int,
+            Y: c_int,
+            cx: c_int,
+            cy: c_int,
+            uFlags: UINT,
+        ) callconv(.winapi) BOOL;
+        pub extern "user32" fn MonitorFromWindow(
+            hwnd: HWND,
+            dwFlags: DWORD,
+        ) callconv(.winapi) ?HMONITOR;
+        pub extern "user32" fn GetMonitorInfoW(
+            hMonitor: HMONITOR,
+            lpmi: *MONITORINFO,
+        ) callconv(.winapi) BOOL;
         pub extern "user32" fn GetDC(hWnd: ?HWND) callconv(.winapi) ?HDC;
         pub extern "user32" fn ReleaseDC(hWnd: ?HWND, hDC: HDC) callconv(.winapi) c_int;
         pub extern "user32" fn LoadCursorW(

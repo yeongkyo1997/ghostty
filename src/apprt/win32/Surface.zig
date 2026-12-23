@@ -7,8 +7,10 @@ const global = @import("../../global.zig");
 const renderer = @import("../../renderer.zig");
 const windows = @import("../../os/main.zig").windows;
 const user32 = windows.exp.user32;
+const input = @import("../../input.zig");
 const CoreSurface = @import("../../Surface.zig");
 const App = @import("App.zig");
+const key = @import("key.zig");
 const message = @import("message.zig");
 
 const log = std.log.scoped(.win32);
@@ -25,6 +27,12 @@ size: apprt.SurfaceSize,
 
 /// The title set by the terminal, if any.
 title: ?[:0]const u8 = null,
+
+keyboard: key.Keyboard = .{},
+
+/// Where the window goes when it leaves fullscreen, or null if it isn't
+/// fullscreen.
+windowed_placement: ?windows.WINDOWPLACEMENT = null,
 
 core_surface: CoreSurface,
 
@@ -132,6 +140,15 @@ fn wndProc(
         windows.WM_SETFOCUS => self.focusChanged(true),
         windows.WM_KILLFOCUS => self.focusChanged(false),
 
+        windows.WM_KEYDOWN,
+        windows.WM_KEYUP,
+        windows.WM_SYSKEYDOWN,
+        windows.WM_SYSKEYUP,
+        => return self.keyMessage(msg, wparam, lparam),
+
+        // Without this, a key that isn't in an open menu makes a sound.
+        windows.WM_MENUCHAR => return windows.MNC_CLOSE << 16,
+
         windows.WM_DESTROY => {
             _ = user32.SetWindowLongPtrW(hwnd, windows.GWLP_USERDATA, 0);
             self.destroyed();
@@ -187,6 +204,220 @@ fn destroyed(self: *Self) void {
     app.hwnd = null;
     if (self.title) |title| app.core_app.alloc.free(title);
     self.title = null;
+}
+
+/// Handle a key being pressed or released.
+fn keyMessage(
+    self: *Self,
+    msg: windows.UINT,
+    wparam: windows.WPARAM,
+    lparam: windows.LPARAM,
+) windows.LRESULT {
+    const vk: u16 = @truncate(wparam);
+    const info: key.Message.Info = .init(lparam);
+    const mods = heldMods();
+    const layout = user32.GetKeyboardLayout(0);
+
+    // This has to be done before calling the core, because looking at the
+    // queue can run the window procedure for messages sent to the window.
+    var chars_buf: [key.max_chars]u16 = undefined;
+    const chars = if (!info.up and vk != windows.VK_PROCESSKEY)
+        self.takeChars(&chars_buf)
+    else
+        &.{};
+
+    var without_ctrl_buf: [key.max_chars]u16 = undefined;
+    const without_ctrl = if (!info.up and mods.ctrl) chars: {
+        var state: [256]u8 = undefined;
+        if (!user32.GetKeyboardState(&state).toBool()) break :chars &.{};
+        state[windows.VK_CONTROL] = 0;
+        state[windows.VK_LCONTROL] = 0;
+        state[windows.VK_RCONTROL] = 0;
+        break :chars layoutChars(vk, info, &state, layout, &without_ctrl_buf);
+    } else &.{};
+
+    var unmodified_buf: [key.max_chars]u16 = undefined;
+    const event = self.keyboard.event(.{
+        .vk = vk,
+        .info = info,
+        .mods = mods,
+        .chars = chars,
+        .chars_without_ctrl = without_ctrl,
+        .chars_unmodified = layoutChars(vk, info, &@splat(0), layout, &unmodified_buf),
+        .mapped_scan_code = if (info.scan_code == 0)
+            @truncate(user32.MapVirtualKeyExW(vk, windows.MAPVK_VK_TO_VSC_EX, layout))
+        else
+            0,
+    }) orelse return 0;
+
+    // Alt+F4 closes the window and Alt+Space opens its menu, unless they are
+    // bound to something else.
+    if (msg == windows.WM_SYSKEYDOWN and
+        (vk == windows.VK_F4 or vk == windows.VK_SPACE) and
+        event.mods.binding().equal(.{ .alt = true }) and
+        self.core_surface.keyEventIsBinding(event) == null)
+    {
+        // This may destroy the surface.
+        const result = user32.DefWindowProcW(self.hwnd, msg, wparam, lparam);
+
+        // The menu opens for the character and not for the key.
+        if (vk == windows.VK_SPACE) for (chars) |char| {
+            _ = user32.DefWindowProcW(self.hwnd, windows.WM_SYSCHAR, char, lparam);
+        };
+        return result;
+    }
+
+    const effect = self.core_surface.keyCallback(event) catch |err| {
+        log.warn("error handling key err={}", .{err});
+        return 0;
+    };
+    return switch (effect) {
+        .consumed, .closed => 0,
+
+        // Windows would open the menu bar for Alt and F10. We have none, so
+        // that would only lose the next key.
+        .ignored => switch (msg) {
+            windows.WM_SYSKEYDOWN, windows.WM_SYSKEYUP => 0,
+            else => user32.DefWindowProcW(self.hwnd, msg, wparam, lparam),
+        },
+    };
+}
+
+/// Take the characters typed by the key press that is being handled out of
+/// the message queue.
+fn takeChars(self: *Self, buf: *[key.max_chars]u16) []const u16 {
+    var len: usize = 0;
+    while (len < buf.len) : (len += 1) {
+        var msg: windows.MSG = undefined;
+        if (!user32.PeekMessageW(
+            &msg,
+            self.hwnd,
+            windows.WM_KEYFIRST,
+            windows.WM_KEYLAST,
+            windows.PM_NOREMOVE,
+        ).toBool()) break;
+        switch (msg.message) {
+            windows.WM_CHAR, windows.WM_SYSCHAR => {},
+            else => break,
+        }
+        if (!user32.PeekMessageW(
+            &msg,
+            self.hwnd,
+            msg.message,
+            msg.message,
+            windows.PM_REMOVE,
+        ).toBool()) break;
+        buf[len] = @truncate(msg.wParam);
+    }
+    return buf[0..len];
+}
+
+/// What a key types in the keyboard layout with the given keys held. For a
+/// dead key, this is its accent.
+fn layoutChars(
+    vk: u16,
+    info: key.Message.Info,
+    state: *const [256]u8,
+    layout: ?windows.HKL,
+    buf: *[key.max_chars]u16,
+) []const u16 {
+    const len = user32.ToUnicodeEx(
+        vk,
+        info.scan_code,
+        state,
+        buf,
+        buf.len,
+        windows.TOUNICODE_KEEP_STATE,
+        layout,
+    );
+    return buf[0..@min(@abs(len), buf.len)];
+}
+
+/// The modifiers at the time of the message that is being handled.
+fn heldMods() input.Mods {
+    const State = packed struct(u16) { toggled: bool, _: u14, down: bool };
+    const get = struct {
+        fn get(vk: c_int) State {
+            return @bitCast(user32.GetKeyState(vk));
+        }
+    }.get;
+
+    const right_shift = get(windows.VK_RSHIFT).down;
+    const right_ctrl = get(windows.VK_RCONTROL).down;
+    const right_alt = get(windows.VK_RMENU).down;
+    const right_super = get(windows.VK_RWIN).down;
+    return .{
+        .shift = right_shift or get(windows.VK_LSHIFT).down,
+        .ctrl = right_ctrl or get(windows.VK_LCONTROL).down,
+        .alt = right_alt or get(windows.VK_LMENU).down,
+        .super = right_super or get(windows.VK_LWIN).down,
+        .caps_lock = get(windows.VK_CAPITAL).toggled,
+        .num_lock = get(windows.VK_NUMLOCK).toggled,
+        .sides = .{
+            .shift = if (right_shift) .right else .left,
+            .ctrl = if (right_ctrl) .right else .left,
+            .alt = if (right_alt) .right else .left,
+            .super = if (right_super) .right else .left,
+        },
+    };
+}
+
+/// Cover the monitor that the window is on, or go back to where the window
+/// was before.
+pub fn toggleFullscreen(self: *Self) !void {
+    const hwnd = self.hwnd;
+    const style = user32.GetWindowLongPtrW(hwnd, windows.GWL_STYLE);
+
+    if (self.windowed_placement) |placement| {
+        self.windowed_placement = null;
+        _ = user32.SetWindowLongPtrW(
+            hwnd,
+            windows.GWL_STYLE,
+            style | windows.WS_OVERLAPPEDWINDOW,
+        );
+        if (!user32.SetWindowPlacement(hwnd, &placement).toBool() or
+            !user32.SetWindowPos(
+                hwnd,
+                null,
+                0,
+                0,
+                0,
+                0,
+                windows.SWP_NOMOVE | windows.SWP_NOSIZE | windows.SWP_NOZORDER |
+                    windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED,
+            ).toBool()) return windows.unexpectedError(windows.GetLastError());
+        return;
+    }
+
+    var placement: windows.WINDOWPLACEMENT = undefined;
+    placement.length = @sizeOf(windows.WINDOWPLACEMENT);
+    if (!user32.GetWindowPlacement(hwnd, &placement).toBool())
+        return windows.unexpectedError(windows.GetLastError());
+
+    var monitor: windows.MONITORINFO = undefined;
+    monitor.cbSize = @sizeOf(windows.MONITORINFO);
+    if (!user32.GetMonitorInfoW(
+        user32.MonitorFromWindow(hwnd, windows.MONITOR_DEFAULTTONEAREST) orelse
+            return error.NoMonitor,
+        &monitor,
+    ).toBool()) return windows.unexpectedError(windows.GetLastError());
+
+    self.windowed_placement = placement;
+    _ = user32.SetWindowLongPtrW(
+        hwnd,
+        windows.GWL_STYLE,
+        style & ~@as(isize, windows.WS_OVERLAPPEDWINDOW),
+    );
+    const rect = monitor.rcMonitor;
+    if (!user32.SetWindowPos(
+        hwnd,
+        null,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED,
+    ).toBool()) return windows.unexpectedError(windows.GetLastError());
 }
 
 /// The size is null when there is nothing to show, such as when minimized.

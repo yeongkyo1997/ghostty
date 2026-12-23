@@ -69,7 +69,13 @@ pub fn run(self: *App) !void {
     while (true) switch (user32.GetMessageW(&msg, null, 0, 0)) {
         0 => return,
         -1 => return windows.unexpectedError(windows.GetLastError()),
-        else => _ = user32.DispatchMessageW(&msg),
+        else => {
+            // This queues the characters that a key types. It has to be before
+            // the dispatch because the surface takes them when it handles the
+            // key.
+            _ = user32.TranslateMessage(&msg);
+            _ = user32.DispatchMessageW(&msg);
+        },
     };
 }
 
@@ -128,6 +134,25 @@ pub fn performAction(
             },
         },
 
+        // Alt+F4 is bound to this by default.
+        .close_window => switch (target) {
+            .app => return false,
+            .surface => |surface| {
+                surface.close();
+                return true;
+            },
+        },
+
+        .toggle_fullscreen => switch (target) {
+            .app => return false,
+            .surface => |surface| {
+                surface.rt_surface.toggleFullscreen() catch |err| {
+                    log.warn("failed to toggle fullscreen err={}", .{err});
+                };
+                return true;
+            },
+        },
+
         // Unimplemented
         .quit,
         .new_window,
@@ -136,7 +161,6 @@ pub fn performAction(
         .new_split,
         .close_all_windows,
         .toggle_maximize,
-        .toggle_fullscreen,
         .toggle_tab_overview,
         .toggle_window_decorations,
         .toggle_quick_terminal,
@@ -179,7 +203,6 @@ pub fn performAction(
         .color_change,
         .reload_config,
         .config_change,
-        .close_window,
         .ring_bell,
         .selection_changed,
         .undo,
