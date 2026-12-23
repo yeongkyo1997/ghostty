@@ -30,8 +30,11 @@ title: ?[:0]const u8 = null,
 
 keyboard: key.Keyboard = .{},
 
-/// The last dead key that was pressed.
-dead_key: DeadKey = undefined,
+/// The dead keys that make up `keyboard.accent`. It takes more than one if the
+/// layout has accents that are typed with several dead keys. This is stale if
+/// there is no accent.
+dead_keys: std.ArrayList(DeadKey) = .empty,
+dead_keys_buf: [4]DeadKey = undefined,
 
 /// Where the window goes when it leaves fullscreen, or null if it isn't
 /// fullscreen.
@@ -99,6 +102,7 @@ pub fn init(self: *Self, app: *App) !void {
         },
         .core_surface = undefined,
     };
+    self.dead_keys = .initBuffer(&self.dead_keys_buf);
 
     errdefer if (self.title) |title| app.core_app.alloc.free(title);
 
@@ -262,38 +266,39 @@ fn keyMessage(
             0,
     };
     const had_accent = self.keyboard.accent != null;
-    const accent_event = self.keyboard.combine(&key_msg);
+    const accent_event = self.keyboard.takeAccent(&key_msg);
+    const has_accent = self.keyboard.accent != null;
 
     var state: [256]u8 = undefined;
     if (!user32.GetKeyboardState(&state).toBool()) state = @splat(0);
-    if (typed.dead_char != null) self.dead_key = .{
-        .vk = vk,
-        .scan_code = info.scan_code,
-        .state = state,
-    };
-
-    // Windows would combine the accent with what we ask for next, so take it
-    // away for as long as that takes.
-    const has_accent = self.keyboard.accent != null;
-    if (has_accent) finishDeadKey(layout);
-
-    var without_ctrl_buf: [key.max_chars]u16 = undefined;
-    if (!info.up and mods.ctrl) {
-        state[windows.VK_CONTROL] = 0;
-        state[windows.VK_LCONTROL] = 0;
-        state[windows.VK_RCONTROL] = 0;
-        key_msg.chars_without_ctrl = layoutChars(vk, info, &state, layout, &without_ctrl_buf);
+    if (typed.dead_char != null) {
+        // If the last dead key had typed its accent, this is a new one.
+        if (!had_accent or typed.chars.len > 0) self.dead_keys.clearRetainingCapacity();
+        self.dead_keys.appendBounded(.{
+            .vk = vk,
+            .scan_code = info.scan_code,
+            .state = state,
+        }) catch log.warn("too many dead keys for one accent", .{});
     }
 
+    var without_ctrl_buf: [key.max_chars]u16 = undefined;
     var unmodified_buf: [key.max_chars]u16 = undefined;
-    key_msg.chars_unmodified = layoutChars(vk, info, &@splat(0), layout, &unmodified_buf);
+    {
+        // Windows would combine the accent with what we ask for here, so take
+        // it away for as long as that takes.
+        if (has_accent) finishDeadKey(layout);
+        defer if (has_accent) for (self.dead_keys.items) |*dead_key| {
+            pressKey(dead_key.vk, dead_key.scan_code, &dead_key.state, layout);
+        };
 
-    if (has_accent) pressKey(
-        self.dead_key.vk,
-        self.dead_key.scan_code,
-        &self.dead_key.state,
-        layout,
-    );
+        if (!info.up and mods.ctrl) {
+            state[windows.VK_CONTROL] = 0;
+            state[windows.VK_LCONTROL] = 0;
+            state[windows.VK_RCONTROL] = 0;
+            key_msg.chars_without_ctrl = layoutChars(vk, info, &state, layout, &without_ctrl_buf);
+        }
+        key_msg.chars_unmodified = layoutChars(vk, info, &@splat(0), layout, &unmodified_buf);
+    }
 
     if (had_accent and !has_accent) self.showPreedit(null);
     if (accent_event) |event| {
@@ -317,10 +322,11 @@ fn keyMessage(
         // This may destroy the surface.
         const result = user32.DefWindowProcW(self.hwnd, msg, wparam, lparam);
 
-        // The menu opens for the character and not for the key.
-        if (vk == windows.VK_SPACE) for (key_msg.chars) |char| {
-            _ = user32.DefWindowProcW(self.hwnd, windows.WM_SYSCHAR, char, lparam);
-        };
+        // The menu opens for the character and not for the key. This isn't
+        // what the key typed, because that is the accent after a dead key.
+        if (vk == windows.VK_SPACE) {
+            _ = user32.DefWindowProcW(self.hwnd, windows.WM_SYSCHAR, ' ', lparam);
+        }
         return result;
     }
 

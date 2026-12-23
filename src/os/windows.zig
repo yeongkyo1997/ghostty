@@ -233,6 +233,7 @@ pub const VK_CONTROL = 0x11;
 pub const VK_DELETE = 0x2E;
 pub const VK_DOWN = 0x28;
 pub const VK_END = 0x23;
+pub const VK_ESCAPE = 0x1B;
 pub const VK_F4 = 0x73;
 pub const VK_HANGUL = 0x15;
 pub const VK_HANJA = 0x19;

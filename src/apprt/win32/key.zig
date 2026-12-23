@@ -27,6 +27,10 @@ pub const Message = struct {
     /// Windows combines with the next character.
     dead_char: ?u16 = null,
 
+    /// Whether this is an Escape press that cancels a dead key. This is set by
+    /// `Keyboard.takeAccent`.
+    cancels_accent: bool = false,
+
     /// What the key types if Ctrl isn't held. Only read if Ctrl is held.
     chars_without_ctrl: []const u16 = &.{},
 
@@ -64,15 +68,15 @@ pub const Keyboard = struct {
     /// press.
     high_surrogate: ?u16 = null,
 
-    /// The keys that were dead keys when they were last pressed, by the same
-    /// index as `pressed_chars`.
-    pressed_dead: std.StaticBitSet(0x300) = .empty,
+    /// The keys that started or canceled a dead key when they were last
+    /// pressed, by the same index as `pressed_chars`.
+    pressed_composing: std.StaticBitSet(0x300) = .empty,
 
     /// The accent of the dead key that Windows will combine with the next
     /// character, if any.
     accent: ?u16 = null,
 
-    /// The text of the last event from `combine`.
+    /// The text of the last event from `takeAccent`.
     accent_utf8: [3]u8 = undefined,
 
     /// The text of the last event.
@@ -85,7 +89,9 @@ pub const Keyboard = struct {
     /// message and returns an event that types it, which goes before the event
     /// of the key. The key can be one that isn't text, such as Enter. The text
     /// of the event is valid until the next call.
-    pub fn combine(self: *Keyboard, msg: *Message) ?input.KeyEvent {
+    ///
+    /// Escape is the exception: it cancels the dead key and does nothing else.
+    pub fn takeAccent(self: *Keyboard, msg: *Message) ?input.KeyEvent {
         const accent = self.accent orelse {
             self.accent = msg.dead_char;
             return null;
@@ -101,6 +107,11 @@ pub const Keyboard = struct {
             (msg.chars.len == 1 and msg.dead_char == null);
         if (combined) return null;
         msg.chars = msg.chars[1..];
+        if (msg.vk == windows.VK_ESCAPE) {
+            msg.chars = &.{};
+            msg.cancels_accent = true;
+            return null;
+        }
 
         const len = std.unicode.utf16LeToUtf8(&self.accent_utf8, &.{accent}) catch return null;
         return .{ .utf8 = self.accent_utf8[0..len] };
@@ -109,8 +120,9 @@ pub const Keyboard = struct {
     /// Returns the event for a message, or null if there is nothing to tell
     /// the core. Its text is valid until the next call.
     ///
-    /// The press and the release of a dead key are composing, so the core
-    /// sends nothing for them. The text of the press is the accent to show.
+    /// The press and the release of a dead key, or of the Escape key that
+    /// cancels it, are composing, so the core sends nothing for them. The text
+    /// of a dead key press is the accent to show.
     pub fn event(self: *Keyboard, msg: Message) ?input.KeyEvent {
         // An input method is using the key.
         if (msg.vk == windows.VK_PROCESSKEY) return null;
@@ -127,7 +139,9 @@ pub const Keyboard = struct {
         else
             @as(u16, @intFromBool(msg.info.extended)) << 8 | msg.info.scan_code;
         const pressed_char = &self.pressed_chars[index];
-        if (action != .release) self.pressed_dead.setValue(index, msg.dead_char != null);
+        if (action != .release) {
+            self.pressed_composing.setValue(index, msg.dead_char != null or msg.cancels_accent);
+        }
 
         // Injected text comes as one press per UTF-16 unit, so put surrogate
         // pairs back together.
@@ -156,11 +170,12 @@ pub const Keyboard = struct {
         pressed_char.* = if (std.unicode.utf16IsHighSurrogate(char)) 0 else char;
 
         const key = physicalKey(msg);
-        const utf8 = self.text(if (msg.dead_char) |*accent| accent[0..1] else chars, msg);
+        const typed = if (msg.dead_char) |*accent| accent[0..1] else chars;
+        const utf8 = self.text(typed, msg);
 
         // Text that comes with both Ctrl and Alt held means that they are
         // AltGr, which types text. Otherwise they don't type anything.
-        const altgr = msg.mods.ctrl and msg.mods.alt and isText(chars);
+        const altgr = msg.mods.ctrl and msg.mods.alt and isText(typed);
         return .{
             .action = action,
             .key = key,
@@ -170,7 +185,7 @@ pub const Keyboard = struct {
                 .ctrl = altgr,
                 .alt = altgr,
             },
-            .composing = self.pressed_dead.isSet(index),
+            .composing = self.pressed_composing.isSet(index),
             .utf8 = utf8,
             .unshifted_codepoint = unshiftedCodepoint(msg.chars_unmodified),
             .win32 = .{
@@ -332,7 +347,7 @@ fn expectBytes(
     var writer: std.Io.Writer = .fixed(&buf);
     for (messages) |original| {
         var msg = original;
-        if (keyboard.combine(&msg)) |event| {
+        if (keyboard.takeAccent(&msg)) |event| {
             try input.key_encode.encode(&writer, event, opts);
         }
         const event = keyboard.event(msg) orelse continue;
@@ -482,6 +497,9 @@ test "dead keys" {
     const x = testLetter('X', 0x2D, 'x', &.{ '^', 'x' });
     const enter: Message = .{ .vk = 0x0D, .info = .{ .scan_code = 0x1C }, .chars = &.{ '^', '\r' } };
     const backspace: Message = .{ .vk = 0x08, .info = .{ .scan_code = 0x0E }, .chars = &.{ '^', 0x08 } };
+    const escape: Message = .{ .vk = 0x1B, .info = .{ .scan_code = 0x01 }, .chars = &.{ '^', 0x1B } };
+    const escape_release: Message = .{ .vk = 0x1B, .info = .{ .scan_code = 0x01, .was_down = true, .up = true } };
+    const a = testLetter('A', 0x1E, 'a', &.{'a'});
 
     const Case = struct { []const Message, []const u8 };
     const text_cases = [_]Case{
@@ -497,6 +515,8 @@ test "dead keys" {
         // Keys that don't type text still do what they do.
         .{ &.{ dead, dead_release, enter }, "^\r" },
         .{ &.{ dead, dead_release, backspace }, "^\x7f" },
+        // Escape only cancels the dead key.
+        .{ &.{ dead, dead_release, escape, escape_release, a }, "a" },
     };
     for (text_cases) |case| try expectBytes(test_legacy, case[0], case[1]);
 
@@ -505,12 +525,14 @@ test "dead keys" {
         .{ &.{ dead, dead_release, e }, "ê" },
         .{ &.{ dead, dead_release, x }, "^x" },
         .{ &.{ dead, dead_release, backspace }, "^\x7f" },
+        .{ &.{ dead, dead_release, escape, escape_release, a }, "a" },
     };
     for (kitty_cases) |case| try expectBytes(test_kitty, case[0], case[1]);
     const win32_cases = [_]Case{
         .{ &.{ dead, dead_release, e }, "\x1b[69;18;234;1;0;1_" },
         .{ &.{ dead, dead_release, x }, "^\x1b[88;45;120;1;0;1_" },
         .{ &.{ dead, dead_release, enter }, "^\x1b[13;28;13;1;0;1_" },
+        .{ &.{ dead, dead_release, escape, escape_release, a }, "\x1b[65;30;97;1;0;1_" },
     };
     for (win32_cases) |case| try expectBytes(test_win32, case[0], case[1]);
 }
@@ -534,7 +556,7 @@ test "the accent of a dead key is shown until it is typed" {
     var keyboard: Keyboard = .{};
     for (cases) |case| {
         var msg = case[0];
-        _ = keyboard.combine(&msg);
+        _ = keyboard.takeAccent(&msg);
         try std.testing.expectEqual(case[1], keyboard.accent);
 
         const event = keyboard.event(msg).?;
