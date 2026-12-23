@@ -36,7 +36,7 @@ with the flag that keeps the keyboard state.
 
 The clipboard belongs to the window station and not to the desktop, so a hidden
 desktop shares it with the user. `clipboard.py` runs in a window station of its
-own.
+own. Runs at the same time would share that one, so run it once at a time.
 
 While the screen is locked, `OpenClipboard` fails with "access denied" in every
 window station.
