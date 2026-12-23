@@ -34,3 +34,8 @@ ghostty_info: <version string>
 The ghostty_info call verifies the DLL loads and the CRT is initialized.
 Before the fix, loading the DLL would crash with "access violation writing
 0x0000000000000024".
+
+## keys.py
+
+Types AltGr and dead keys in a real Ghostty window and checks what the shell
+gets. The top of the file says how to run it and what it can't check.
