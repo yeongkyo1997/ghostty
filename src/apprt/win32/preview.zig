@@ -1,6 +1,7 @@
 //! What the user sees of clipboard contents before they confirm a request.
 //! The contents can come from a program that wants to mislead the user, so
-//! nothing here may hide or reorder text without showing that it did.
+//! this shows where it cuts text and which characters act on the terminal or
+//! change the order of the text.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const terminal = @import("../../terminal/main.zig");
@@ -45,13 +46,9 @@ pub fn format(alloc: Allocator, contents: anytype) Allocator.Error![]u8 {
 }
 
 fn writeText(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void {
-    // The end of the last line isn't another line, unless there is nothing
-    // else to see.
-    const body = if (std.mem.cutSuffix(u8, text, "\r\n") orelse
-        std.mem.cutSuffix(u8, text, "\n")) |body|
-        (if (body.len > 0) body else text)
-    else
-        text;
+    // The end of the last line isn't another line.
+    const body = std.mem.cutSuffix(u8, text, "\r\n") orelse
+        std.mem.cutSuffix(u8, text, "\n") orelse text;
 
     var cut = false;
     var lines = std.mem.splitScalar(u8, body, '\n');
@@ -66,6 +63,8 @@ fn writeText(writer: *std.Io.Writer, text: []const u8) std.Io.Writer.Error!void 
 
     const rest = lines.rest();
     const more = if (lines.peek() == null) 0 else std.mem.countScalar(u8, rest, '\n') + 1;
+    // It would type Enter, but can't be seen like the others.
+    if (more == 0 and body.len < text.len) try writer.writeAll("␊");
     if (!cut and more == 0) return;
     try writer.writeAll("\n… ");
     if (more > 0) try writer.print("{f} ", .{Count{ .n = more, .unit = "more line" }});
@@ -160,7 +159,7 @@ fn testContents(expected: []const u8, contents: []const terminal.clipboard.Conte
 test "text that fits" {
     try testText("echo 한글 👻", "echo 한글 👻");
     try testText("a\nb\n\nc", "a\nb\r\n\nc");
-    try testText("1\n2\n3\n4\n5\n6\n7\n8\n9\n10", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+    try testText("1\n2\n3\n4\n5\n6\n7\n8\n9\n10␊", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
     try testText(repeat("한", 80), repeat("한", 80));
     try testText("a\u{FFFD}b", "a\xFFb");
 }
@@ -203,13 +202,19 @@ test "characters that would be invisible or mislead" {
 test "nothing to see" {
     try testText("(empty)", "");
     try testContents("(empty)", &.{});
-    // This is still a line ending that would type Enter.
-    try testText("\n", "\n");
+}
+
+test "a line ending at the end" {
+    // It may be all that runs the command.
+    try testText("rm x␊", "rm x\n");
+    try testText("rm x␊", "rm x\r\n");
+    try testText("␊", "\n");
+    try testText("a\n␊", "a\n\n");
 }
 
 test "contents that aren't text" {
     try testContents("image/png (1 byte)", &.{.{ .mime = "image/png", .data = "x" }});
-    try testContents("한글\ntext/html (1,234 bytes)\nUTF8_STRING (5 bytes)", &.{
+    try testContents("한글␊\ntext/html (1,234 bytes)\nUTF8_STRING (5 bytes)", &.{
         .{ .mime = "text/html", .data = repeat("x", 1234) },
         .{ .mime = "text/plain", .data = "한글\n" },
         .{ .mime = "UTF8_STRING", .data = "other" },
