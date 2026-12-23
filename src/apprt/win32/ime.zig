@@ -1,8 +1,8 @@
 //! Text from an input method, such as the one for Hangul, through IMM32.
 //!
-//! What leaves this file is the text that was committed, the text that is still
-//! being composed (the preedit), and what goes in is where the cursor is, so
-//! that another API can replace IMM32 without a change outside of here.
+//! The surface passes the messages on and gets back the text that was committed
+//! and the text that is still being composed (the preedit). All it has to tell
+//! the input method is where the cursor is.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const apprt = @import("../../apprt.zig");
@@ -39,6 +39,9 @@ pub const Composition = struct {
     recovered: ?u64 = null,
 
     pub const Message = union(enum) {
+        /// WM_IME_STARTCOMPOSITION
+        start,
+
         /// WM_IME_COMPOSITION
         composition: struct {
             /// The GCS_RESULTSTR text, if the message has it.
@@ -59,33 +62,25 @@ pub const Composition = struct {
     /// The text in the update is that of the message.
     pub fn handle(self: *Composition, msg: Message) Update {
         switch (msg) {
+            .start => {
+                self.recovered = null;
+                return .{};
+            },
+
             .composition => |changes| {
                 var update: Update = .{};
+                var preedit = changes.preedit;
                 if (changes.result) |result| if (result.len > 0) {
                     const hash = textHash(result);
                     if (self.recovered != hash) update.commit = result;
                     self.recovered = null;
                     self.last_result = hash;
 
-                    // The rest of the text comes in the same message.
-                    if (self.shown != null) update.preedit = .clear;
-                    self.shown = null;
+                    // What is still being composed comes in the same message.
+                    if (preedit == null) preedit = &.{};
                 };
-
-                if (changes.preedit) |preedit| {
-                    if (preedit.len > 0) {
-                        // This is new text, which can be the same.
-                        self.recovered = null;
-                        update.preedit = .{ .show = preedit };
-                        self.shown = textHash(preedit);
-                    } else if (self.shown != null) {
-                        update.preedit = .clear;
-                        self.shown = null;
-                    }
-                } else if (changes.canceled and self.shown != null) {
-                    update.preedit = .clear;
-                    self.shown = null;
-                }
+                if (changes.canceled) preedit = &.{};
+                if (preedit) |text| update.preedit = self.setPreedit(text);
                 return update;
             },
 
@@ -106,6 +101,18 @@ pub const Composition = struct {
                 return update;
             },
         }
+    }
+
+    fn setPreedit(self: *Composition, text: []const u16) @FieldType(Update, "preedit") {
+        if (text.len > 0) {
+            // This is new text, which can be the same.
+            self.recovered = null;
+            self.shown = textHash(text);
+            return .{ .show = text };
+        }
+        if (self.shown == null) return .keep;
+        self.shown = null;
+        return .clear;
     }
 
     fn textHash(text: []const u16) u64 {
@@ -129,6 +136,7 @@ pub const Ime = struct {
     /// this, and then on every WM_TIMER with our timer.
     pub fn start(self: *Ime, hwnd: windows.HWND) void {
         self.cursor = null;
+        _ = self.composition.handle(.start);
         if (user32.SetTimer(hwnd, timer_id, timer_ms, null) == 0) {
             log.warn("failed to set input method timer err={}", .{windows.GetLastError()});
         }
@@ -347,6 +355,14 @@ test "text is committed once" {
         .{ .end = L("한") },
         .{ .composition = .{ .result = L("한") } },
     }, "[한]+한[]");
+
+    // The message never came, and the next composition has no preedit.
+    try expectUpdates(&.{
+        .{ .composition = .{ .preedit = L("한") } },
+        .{ .end = L("한") },
+        .start,
+        .{ .composition = .{ .result = L("한") } },
+    }, "[한]+한[]+한");
 
     // The same text typed again isn't a duplicate.
     try expectUpdates(&.{

@@ -140,7 +140,7 @@ def save_picture(path, hwnd):
                 + chunk(b"IEND", b""))
 
 
-def run(window, korean, pictures):
+def run(window, korean, us, pictures):
     checks = keys.Checks(window, visible=True)
     typist = Typist(window)
     typist.to_front()
@@ -204,6 +204,15 @@ def run(window, korean, pictures):
     typist.tap(HANGUL)
 
     typist.type("gks")
+    window.use_layout(us)
+    typist.type("a")
+    checks.typed("changing the layout commits", "한a")
+    window.use_layout(korean)
+    time.sleep(1)
+    typist.hangul()
+    time.sleep(0.5)
+
+    typist.type("gks")
     typist.tap(HANJA)
     time.sleep(1.5)
     if pictures:
@@ -224,10 +233,10 @@ def main(exe, pictures):
     before = user32.GetForegroundWindow()
     try:
         with (
-            keys.keyboard_layouts("00000412") as (korean,),
+            keys.keyboard_layouts("00000412", "00000409") as (korean, us),
             keys.open_window(exe) as window,
         ):
-            failed = run(window, korean, pictures)
+            failed = run(window, korean, us, pictures)
     finally:
         user32.SetForegroundWindow(before)
     print(f"{failed} failed" if failed else "all passed")
