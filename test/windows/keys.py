@@ -284,10 +284,10 @@ def run(window, visible, german, us):
     return checks.failed
 
 
-def on_own_desktop(exe):
-    """Run this script on a desktop of its own. The focus and the keyboard
-    layout of the user's desktop then don't get in the way, nor does this get
-    in the way of the user. Returns the exit code."""
+def on_own_desktop(script, exe):
+    """Run `script --run exe` on a desktop of its own. The focus and the
+    keyboard layout of the user's desktop then don't get in the way, nor does
+    this get in the way of the user. Returns the exit code."""
 
     class StartupInfo(c.Structure):
         _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR),
@@ -316,7 +316,7 @@ def on_own_desktop(exe):
         startup, info = StartupInfo(), ProcessInformation()
         startup.cb, startup.desktop = c.sizeof(startup), name
         command = subprocess.list2cmdline(
-            [sys.executable, os.path.abspath(__file__), "--run", exe])
+            [sys.executable, os.path.abspath(script), "--run", exe])
         sys.stdout.flush()
         if not kernel32.CreateProcessW(
             None, c.create_unicode_buffer(command), None, None, True, 0, None, None,
@@ -334,10 +334,11 @@ def on_own_desktop(exe):
 
 
 @contextmanager
-def open_window(exe):
-    """Open a Ghostty window that records what its shell gets. Shares the input
-    state of its thread, so that we can say what has the focus and which keys
-    are held."""
+def open_window(exe, options=(), shell=(os.path.abspath(__file__), "--record")):
+    """Open a Ghostty window with a script as its shell, which gets the path of
+    a file that it has to create. By default, that records what the shell gets.
+    Shares the input state of the window's thread, so that we can say what has
+    the focus and which keys are held."""
     me = c.WinDLL("kernel32").GetCurrentThreadId()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         output = os.path.join(directory, "typed")
@@ -347,7 +348,8 @@ def open_window(exe):
                 "--config-default-files=false",
                 "--confirm-close-surface=false",
                 "--cursor-style-blink=false",
-                "-e", sys.executable, os.path.abspath(__file__), "--record", output,
+                *options,
+                "-e", sys.executable, *shell, output,
             ], stderr=log)
         try:
             window = Window(process, output)
@@ -394,4 +396,4 @@ if __name__ == "__main__":
     if options.visible:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.exit(main(exe, visible=True))
-    sys.exit(on_own_desktop(exe))
+    sys.exit(on_own_desktop(__file__, exe))

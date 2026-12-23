@@ -106,6 +106,42 @@ pub const MSG = extern struct {
     time: DWORD,
     pt: POINT,
 };
+pub const TASKDIALOG_BUTTON = extern struct {
+    nButtonID: c_int align(1),
+    pszButtonText: LPCWSTR align(1),
+};
+pub const TASKDIALOGCALLBACK = *const fn (HWND, UINT, WPARAM, LPARAM, isize) callconv(.winapi) HRESULT;
+/// The header packs this to a byte, unlike most of Win32.
+pub const TASKDIALOGCONFIG = extern struct {
+    cbSize: UINT align(1) = @sizeOf(TASKDIALOGCONFIG),
+    hwndParent: ?HWND align(1) = null,
+    hInstance: ?HINSTANCE align(1) = null,
+    dwFlags: DWORD align(1) = 0,
+    dwCommonButtons: DWORD align(1) = 0,
+    pszWindowTitle: ?LPCWSTR align(1) = null,
+    pszMainIcon: ?RESOURCE align(1) = null,
+    pszMainInstruction: ?LPCWSTR align(1) = null,
+    pszContent: ?LPCWSTR align(1) = null,
+    cButtons: UINT align(1) = 0,
+    pButtons: ?[*]align(1) const TASKDIALOG_BUTTON align(1) = null,
+    nDefaultButton: c_int align(1) = 0,
+    cRadioButtons: UINT align(1) = 0,
+    pRadioButtons: ?[*]align(1) const TASKDIALOG_BUTTON align(1) = null,
+    nDefaultRadioButton: c_int align(1) = 0,
+    pszVerificationText: ?LPCWSTR align(1) = null,
+    pszExpandedInformation: ?LPCWSTR align(1) = null,
+    pszExpandedControlText: ?LPCWSTR align(1) = null,
+    pszCollapsedControlText: ?LPCWSTR align(1) = null,
+    pszFooterIcon: ?RESOURCE align(1) = null,
+    pszFooter: ?LPCWSTR align(1) = null,
+    pfCallback: ?TASKDIALOGCALLBACK align(1) = null,
+    lpCallbackData: isize align(1) = 0,
+    cxWidth: UINT align(1) = 0,
+
+    comptime {
+        if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(TASKDIALOGCONFIG) == 160);
+    }
+};
 pub const MONITORINFO = extern struct {
     cbSize: DWORD,
     rcMonitor: RECT,
@@ -169,6 +205,8 @@ pub const RESOURCE = *align(1) const anyopaque;
 
 // Well-known constant values
 pub const IDC_ARROW: RESOURCE = @ptrFromInt(32512);
+pub const IDCANCEL = 2;
+pub const IDOK = 1;
 pub const INFINITE = 4294967295;
 pub const INVALID_HANDLE_VALUE = windows.INVALID_HANDLE_VALUE;
 pub const MAX_PATH = windows.MAX_PATH;
@@ -240,9 +278,14 @@ pub const SWP_NOMOVE = 0x0002;
 pub const SWP_NOOWNERZORDER = 0x0200;
 pub const SWP_NOSIZE = 0x0001;
 pub const SWP_NOZORDER = 0x0004;
+pub const SW_RESTORE = 9;
 pub const SW_SHOWDEFAULT = 10;
 pub const SW_SHOWMAXIMIZED = 3;
 pub const SYNCHRONIZE = 0x00100000;
+pub const TDF_ALLOW_DIALOG_CANCELLATION = 0x0008;
+pub const TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000;
+pub const TDM_CLICK_BUTTON = 0x0466;
+pub const TDN_CREATED = 0;
 /// ToUnicodeEx wFlags: don't change the state of the keyboard, such as a
 /// pending dead key.
 pub const TOUNICODE_KEEP_STATE = 0x4;
@@ -519,6 +562,7 @@ pub const exp = struct {
         pub extern "user32" fn DestroyWindow(hWnd: HWND) callconv(.winapi) BOOL;
         pub extern "user32" fn ShowWindow(hWnd: HWND, nCmdShow: c_int) callconv(.winapi) BOOL;
         pub extern "user32" fn SetWindowTextW(hWnd: HWND, lpString: LPCWSTR) callconv(.winapi) BOOL;
+        pub extern "user32" fn IsIconic(hWnd: HWND) callconv(.winapi) BOOL;
         pub extern "user32" fn GetFocus() callconv(.winapi) ?HWND;
         pub extern "user32" fn DefWindowProcW(
             hWnd: HWND,
@@ -667,6 +711,14 @@ pub const exp = struct {
             hIMC: HIMC,
             lpCompForm: *const COMPOSITIONFORM,
         ) callconv(.winapi) BOOL;
+    };
+    pub const comctl32 = struct {
+        pub extern "comctl32" fn TaskDialogIndirect(
+            pTaskConfig: *const TASKDIALOGCONFIG,
+            pnButton: ?*c_int,
+            pnRadioButton: ?*c_int,
+            pfVerificationFlagChecked: ?*BOOL,
+        ) callconv(.winapi) HRESULT;
     };
     pub const dwmapi = struct {
         pub extern "dwmapi" fn DwmFlush() callconv(.winapi) HRESULT;

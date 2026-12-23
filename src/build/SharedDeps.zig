@@ -708,6 +708,7 @@ pub fn add(
                 step.root_module.linkSystemLibrary("gdi32", .{});
                 step.root_module.linkSystemLibrary("dwmapi", .{});
                 step.root_module.linkSystemLibrary("imm32", .{});
+                step.root_module.linkSystemLibrary("comctl32", .{});
             },
             .gtk => try self.addGtk(step),
         }

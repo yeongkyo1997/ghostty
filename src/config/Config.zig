@@ -2651,6 +2651,10 @@ keybind: Keybinds = .{},
 /// any confirmation. This can also be set to `always`, which will always
 /// confirm closing a surface, even if shell integration says a process isn't
 /// running.
+///
+/// Without shell integration, Ghostty can't tell whether a process is running,
+/// so `true` always confirms. This is the case for `cmd.exe`, the default
+/// shell on Windows. Set this to `false` to close without being asked.
 @"confirm-close-surface": ConfirmCloseSurface = .true,
 
 /// Whether or not to quit after the last surface is closed.

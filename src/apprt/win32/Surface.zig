@@ -10,13 +10,15 @@ const user32 = windows.exp.user32;
 const input = @import("../../input.zig");
 const CoreSurface = @import("../../Surface.zig");
 const App = @import("App.zig");
+const Dialog = @import("Dialog.zig");
 const ime = @import("ime.zig");
 const key = @import("key.zig");
 const message = @import("message.zig");
 
 const log = std.log.scoped(.win32);
 
-const class_name = std.unicode.utf8ToUtf16LeStringLiteral("Ghostty");
+const L = std.unicode.utf8ToUtf16LeStringLiteral;
+const class_name = L("Ghostty");
 
 /// ID_ICON_GHOSTTY in dist/windows/ghostty.rc
 const icon_id: windows.RESOURCE = @ptrFromInt(1);
@@ -28,6 +30,12 @@ size: apprt.SurfaceSize,
 
 /// The title set by the terminal, if any.
 title: ?[:0]const u8 = null,
+
+dialog: Dialog = .{},
+
+/// The shell exited while a dialog was open, so the window has to close once
+/// the dialog is gone.
+close_after_dialog: bool = false,
 
 keyboard: key.Keyboard = .{},
 input_method: ime.Ime = .{},
@@ -76,7 +84,7 @@ pub fn init(self: *Self, app: *App) !void {
     const hwnd = user32.CreateWindowExW(
         0,
         class_name,
-        std.unicode.utf8ToUtf16LeStringLiteral("Ghostty"),
+        L("Ghostty"),
         windows.WS_OVERLAPPEDWINDOW,
         windows.CW_USEDEFAULT,
         windows.CW_USEDEFAULT,
@@ -149,6 +157,12 @@ fn wndProc(
 
     switch (msg) {
         App.WM_WAKEUP => self.app.tick(),
+
+        // Another program can send this in the middle of handling a key, so
+        // this isn't the time to destroy the window or to ask.
+        windows.WM_CLOSE => self.post(App.WM_CLOSE_REQUEST),
+        App.WM_CLOSE_REQUEST => self.closeRequested(),
+        App.WM_SHELL_EXITED => self.shellExited(),
 
         // The render thread draws, so just ask it for a frame.
         windows.WM_PAINT => {
@@ -664,15 +678,61 @@ pub fn rtApp(self: *Self) *App {
     return self.app;
 }
 
+/// Close the window, after asking if the process is active. The core is still
+/// using the surface when it calls this, so all of that happens later.
 pub fn close(self: *Self, process_active: bool) void {
-    // TODO(win32): confirm if the process is active.
-    _ = process_active;
+    self.post(if (!process_active and self.core_surface.child_exited)
+        App.WM_SHELL_EXITED
+    else
+        App.WM_CLOSE_REQUEST);
+}
 
-    // The core is still using the surface when it calls this, so we can't
-    // destroy the window right away.
-    if (!user32.PostMessageW(self.hwnd, windows.WM_CLOSE, 0, 0).toBool()) {
-        log.warn("failed to post close err={}", .{windows.GetLastError()});
+fn post(self: *Self, msg: windows.UINT) void {
+    if (!user32.PostMessageW(self.hwnd, msg, 0, 0).toBool()) {
+        log.warn("failed to post message msg=0x{x} err={}", .{ msg, windows.GetLastError() });
     }
+}
+
+/// The user wants to close the window. This may destroy the surface.
+fn closeRequested(self: *Self) void {
+    if (self.dialog.isOpen()) return;
+    if (self.core_surface.needsConfirmQuit()) {
+        // The dialog of a minimized window opens in the corner of the screen,
+        // without showing what it is about.
+        if (user32.IsIconic(self.hwnd).toBool()) {
+            _ = user32.ShowWindow(self.hwnd, windows.SW_RESTORE);
+        }
+        switch (self.ask(.{
+            .title = L("Close Window?"),
+            .body = L("All terminal sessions in this window will be terminated."),
+            .accept = L("Close"),
+            .cancel = L("Cancel"),
+            .default = .accept,
+        })) {
+            .accept => {},
+            .cancel => return,
+        }
+    }
+    _ = user32.DestroyWindow(self.hwnd);
+}
+
+/// The shell exited and the window has to close. This may destroy the surface.
+fn shellExited(self: *Self) void {
+    if (self.dialog.isOpen()) {
+        // What opened the dialog still needs the surface to handle the answer.
+        self.close_after_dialog = true;
+        self.dialog.cancel();
+        return;
+    }
+    _ = user32.DestroyWindow(self.hwnd);
+}
+
+/// Show a dialog and wait for the answer. This must not be called from a
+/// callback of the core.
+fn ask(self: *Self, options: Dialog.Options) Dialog.Answer {
+    const answer = self.dialog.show(self.hwnd, options);
+    if (self.close_after_dialog) self.post(App.WM_SHELL_EXITED);
+    return answer;
 }
 
 pub fn getTitle(self: *Self) ?[:0]const u8 {

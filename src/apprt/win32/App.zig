@@ -16,6 +16,12 @@ const log = std.log.scoped(.win32);
 /// Posted to the window to run a tick of the core app.
 pub const WM_WAKEUP = windows.WM_APP;
 
+/// Posted to the window when the user wants to close it. This may ask first.
+pub const WM_CLOSE_REQUEST = windows.WM_APP + 1;
+
+/// Posted to the window to close it because its shell has exited.
+pub const WM_SHELL_EXITED = windows.WM_APP + 2;
+
 core_app: *CoreApp,
 
 /// The app configuration. The core reads this directly for app-scoped
@@ -119,8 +125,6 @@ pub fn performAction(
     comptime action: apprt.Action.Key,
     value: apprt.Action.Value(action),
 ) !bool {
-    _ = self;
-
     // There is deliberately no `else` so that a new action is a compile error
     // here until we decide how to handle it.
     switch (action) {
@@ -131,6 +135,27 @@ pub fn performAction(
                     log.warn("failed to set title err={}", .{err});
                 };
                 return true;
+            },
+        },
+
+        // There is only one window, so closing it is the same as quitting.
+        .quit => {
+            const hwnd = self.hwnd orelse return false;
+            if (!user32.PostMessageW(hwnd, WM_CLOSE_REQUEST, 0, 0).toBool()) {
+                log.warn("failed to post quit err={}", .{windows.GetLastError()});
+            }
+            return true;
+        },
+
+        // The window is the only tab, so there are never others to close.
+        .close_tab => switch (target) {
+            .app => return false,
+            .surface => |surface| switch (value) {
+                .this => {
+                    surface.close();
+                    return true;
+                },
+                .other, .right => return false,
             },
         },
 
@@ -154,10 +179,8 @@ pub fn performAction(
         },
 
         // Unimplemented
-        .quit,
         .new_window,
         .new_tab,
-        .close_tab,
         .new_split,
         .close_all_windows,
         .toggle_maximize,

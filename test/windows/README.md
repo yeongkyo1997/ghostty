@@ -40,6 +40,12 @@ Before the fix, loading the DLL would crash with "access violation writing
 Types AltGr and dead keys in a real Ghostty window and checks what the shell
 gets. The top of the file says how to run it and what it can't check.
 
+## close.py
+
+Closes a real Ghostty window in every way there is, with and without the
+dialog that asks first. The top of the file says how to run it and what it
+can't check.
+
 ## ime.py
 
 Types Hangul with the Microsoft Korean IME in a real Ghostty window. This takes
