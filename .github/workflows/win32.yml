@@ -33,6 +33,11 @@ jobs:
           version: 0.17.0
           cache-size-limit: 8192
 
+      # Upstream does this in test.yml. The build fetches dependencies to
+      # zig-pkg, which aren't ours to format.
+      - name: Check formatting
+        run: zig fmt --check --exclude zig-pkg .
+
       - name: Test
         run: zig build test -Dapp-runtime=win32 -Dtarget=x86_64-windows-msvc
 
