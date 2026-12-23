@@ -30,6 +30,9 @@ title: ?[:0]const u8 = null,
 
 keyboard: key.Keyboard = .{},
 
+/// The last dead key that was pressed.
+dead_key: DeadKey = undefined,
+
 /// Where the window goes when it leaves fullscreen, or null if it isn't
 /// fullscreen.
 windowed: ?struct {
@@ -41,6 +44,13 @@ windowed: ?struct {
 } = null,
 
 core_surface: CoreSurface,
+
+/// What it takes to press a dead key again.
+const DeadKey = struct {
+    vk: u16,
+    scan_code: u8,
+    state: [256]u8,
+};
 
 /// Create the window, which starts hidden, and the terminal in it. Destroying
 /// the window deinitializes the surface.
@@ -144,7 +154,15 @@ fn wndProc(
 
         windows.WM_SIZE => self.sizeChanged(message.clientSize(wparam, lparam)),
         windows.WM_SETFOCUS => self.focusChanged(true),
-        windows.WM_KILLFOCUS => self.focusChanged(false),
+        windows.WM_KILLFOCUS => {
+            self.dropDeadKey();
+            self.focusChanged(false);
+        },
+
+        windows.WM_INPUTLANGCHANGE => {
+            self.dropDeadKey();
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
 
         windows.WM_KEYDOWN,
         windows.WM_KEYUP,
@@ -227,34 +245,67 @@ fn keyMessage(
     // This has to be done before calling the core, because looking at the
     // queue can run the window procedure for messages sent to the window.
     var chars_buf: [key.max_chars]u16 = undefined;
-    const chars = if (!info.up and vk != windows.VK_PROCESSKEY)
+    const typed: TypedChars = if (!info.up and vk != windows.VK_PROCESSKEY)
         self.takeChars(&chars_buf)
     else
-        &.{};
+        .{};
 
-    var without_ctrl_buf: [key.max_chars]u16 = undefined;
-    const without_ctrl = if (!info.up and mods.ctrl) chars: {
-        var state: [256]u8 = undefined;
-        if (!user32.GetKeyboardState(&state).toBool()) break :chars &.{};
-        state[windows.VK_CONTROL] = 0;
-        state[windows.VK_LCONTROL] = 0;
-        state[windows.VK_RCONTROL] = 0;
-        break :chars layoutChars(vk, info, &state, layout, &without_ctrl_buf);
-    } else &.{};
-
-    var unmodified_buf: [key.max_chars]u16 = undefined;
-    const event = self.keyboard.event(.{
+    var key_msg: key.Message = .{
         .vk = vk,
         .info = info,
         .mods = mods,
-        .chars = chars,
-        .chars_without_ctrl = without_ctrl,
-        .chars_unmodified = layoutChars(vk, info, &@splat(0), layout, &unmodified_buf),
+        .chars = typed.chars,
+        .dead_char = typed.dead_char,
         .mapped_scan_code = if (info.scan_code == 0)
             @truncate(user32.MapVirtualKeyExW(vk, windows.MAPVK_VK_TO_VSC_EX, layout))
         else
             0,
-    }) orelse return 0;
+    };
+    const had_accent = self.keyboard.accent != null;
+    const accent_event = self.keyboard.combine(&key_msg);
+
+    var state: [256]u8 = undefined;
+    if (!user32.GetKeyboardState(&state).toBool()) state = @splat(0);
+    if (typed.dead_char != null) self.dead_key = .{
+        .vk = vk,
+        .scan_code = info.scan_code,
+        .state = state,
+    };
+
+    // Windows would combine the accent with what we ask for next, so take it
+    // away for as long as that takes.
+    const has_accent = self.keyboard.accent != null;
+    if (has_accent) finishDeadKey(layout);
+
+    var without_ctrl_buf: [key.max_chars]u16 = undefined;
+    if (!info.up and mods.ctrl) {
+        state[windows.VK_CONTROL] = 0;
+        state[windows.VK_LCONTROL] = 0;
+        state[windows.VK_RCONTROL] = 0;
+        key_msg.chars_without_ctrl = layoutChars(vk, info, &state, layout, &without_ctrl_buf);
+    }
+
+    var unmodified_buf: [key.max_chars]u16 = undefined;
+    key_msg.chars_unmodified = layoutChars(vk, info, &@splat(0), layout, &unmodified_buf);
+
+    if (has_accent) pressKey(
+        self.dead_key.vk,
+        self.dead_key.scan_code,
+        &self.dead_key.state,
+        layout,
+    );
+
+    if (had_accent and !has_accent) self.showPreedit(null);
+    if (accent_event) |event| {
+        const effect = self.core_surface.keyCallback(event) catch |err| effect: {
+            log.warn("error handling accent err={}", .{err});
+            break :effect .ignored;
+        };
+        if (effect == .closed) return 0;
+    }
+
+    const event = self.keyboard.event(key_msg) orelse return 0;
+    if (typed.dead_char != null) self.showPreedit(event.utf8);
 
     // Alt+F4 closes the window and Alt+Space opens its menu, unless they are
     // bound to something else.
@@ -267,7 +318,7 @@ fn keyMessage(
         const result = user32.DefWindowProcW(self.hwnd, msg, wparam, lparam);
 
         // The menu opens for the character and not for the key.
-        if (vk == windows.VK_SPACE) for (chars) |char| {
+        if (vk == windows.VK_SPACE) for (key_msg.chars) |char| {
             _ = user32.DefWindowProcW(self.hwnd, windows.WM_SYSCHAR, char, lparam);
         };
         return result;
@@ -289,11 +340,33 @@ fn keyMessage(
     };
 }
 
+/// Show the text that is being composed at the cursor, or stop showing it.
+fn showPreedit(self: *Self, text: ?[]const u8) void {
+    self.core_surface.preeditCallback(text) catch |err| {
+        log.warn("error in preedit callback err={}", .{err});
+    };
+}
+
+/// Forget a dead key that is waiting for the next character, so that its
+/// accent isn't typed later when it is no longer shown.
+fn dropDeadKey(self: *Self) void {
+    if (self.keyboard.accent == null) return;
+    self.keyboard.accent = null;
+    finishDeadKey(user32.GetKeyboardLayout(0));
+    self.showPreedit(null);
+}
+
+const TypedChars = struct {
+    chars: []const u16 = &.{},
+    dead_char: ?u16 = null,
+};
+
 /// Take the characters typed by the key press that is being handled out of
 /// the message queue.
-fn takeChars(self: *Self, buf: *[key.max_chars]u16) []const u16 {
+fn takeChars(self: *Self, buf: *[key.max_chars]u16) TypedChars {
     var len: usize = 0;
-    while (len < buf.len) : (len += 1) {
+    var dead_char: ?u16 = null;
+    while (len < buf.len) {
         var msg: windows.MSG = undefined;
         if (!user32.PeekMessageW(
             &msg,
@@ -303,7 +376,11 @@ fn takeChars(self: *Self, buf: *[key.max_chars]u16) []const u16 {
             windows.PM_NOREMOVE,
         ).toBool()) break;
         switch (msg.message) {
-            windows.WM_CHAR, windows.WM_SYSCHAR => {},
+            windows.WM_CHAR,
+            windows.WM_SYSCHAR,
+            windows.WM_DEADCHAR,
+            windows.WM_SYSDEADCHAR,
+            => {},
             else => break,
         }
         if (!user32.PeekMessageW(
@@ -313,9 +390,33 @@ fn takeChars(self: *Self, buf: *[key.max_chars]u16) []const u16 {
             msg.message,
             windows.PM_REMOVE,
         ).toBool()) break;
-        buf[len] = @truncate(msg.wParam);
+        const char: u16 = @truncate(msg.wParam);
+        switch (msg.message) {
+            windows.WM_DEADCHAR, windows.WM_SYSDEADCHAR => dead_char = char,
+            else => {
+                buf[len] = char;
+                len += 1;
+            },
+        }
     }
-    return buf[0..len];
+    return .{ .chars = buf[0..len], .dead_char = dead_char };
+}
+
+/// Press a key in the keyboard layout as if it was typed, but drop what it
+/// types. This only matters for the dead key that it finishes or starts.
+fn pressKey(
+    vk: u16,
+    scan_code: u8,
+    state: *const [256]u8,
+    layout: ?windows.HKL,
+) void {
+    var buf: [key.max_chars]u16 = undefined;
+    _ = user32.ToUnicodeEx(vk, scan_code, state, &buf, buf.len, 0, layout);
+}
+
+/// Make Windows forget the dead key that is waiting for the next character.
+fn finishDeadKey(layout: ?windows.HKL) void {
+    pressKey(windows.VK_SPACE, 0x39, &@splat(0), layout);
 }
 
 /// What a key types in the keyboard layout with the given keys held. For a

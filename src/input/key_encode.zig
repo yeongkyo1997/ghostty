@@ -119,6 +119,21 @@ pub fn encode(
         opts,
     );
 
+    // Windows reports AltGr as Ctrl and Alt. The legacy encoding mostly ignores
+    // which modifiers were consumed, so it would take text such as "@" for
+    // Ctrl+@.
+    if (comptime builtin.target.os.tag == .windows) {
+        if (event.utf8.len > 0 and
+            event.consumed_mods.ctrl and
+            event.consumed_mods.alt)
+        {
+            var text_event = event;
+            text_event.mods.ctrl = false;
+            text_event.mods.alt = false;
+            return try legacy(writer, text_event, opts);
+        }
+    }
+
     return try legacy(writer, event, opts);
 }
 

@@ -23,6 +23,10 @@ pub const Message = struct {
     /// The UTF-16 text of the character messages that followed a press.
     chars: []const u16 = &.{},
 
+    /// The accent of the dead character message that followed a press, which
+    /// Windows combines with the next character.
+    dead_char: ?u16 = null,
+
     /// What the key types if Ctrl isn't held. Only read if Ctrl is held.
     chars_without_ctrl: []const u16 = &.{},
 
@@ -60,11 +64,53 @@ pub const Keyboard = struct {
     /// press.
     high_surrogate: ?u16 = null,
 
+    /// The keys that were dead keys when they were last pressed, by the same
+    /// index as `pressed_chars`.
+    pressed_dead: std.StaticBitSet(0x300) = .empty,
+
+    /// The accent of the dead key that Windows will combine with the next
+    /// character, if any.
+    accent: ?u16 = null,
+
+    /// The text of the last event from `combine`.
+    accent_utf8: [3]u8 = undefined,
+
     /// The text of the last event.
     utf8: [(max_chars + 1) * 3]u8 = undefined,
 
+    /// Update `accent` for a message. This has to be called before `event`.
+    ///
+    /// If the key doesn't combine with the accent, Windows types the accent
+    /// followed by what the key types. This then takes the accent out of the
+    /// message and returns an event that types it, which goes before the event
+    /// of the key. The key can be one that isn't text, such as Enter. The text
+    /// of the event is valid until the next call.
+    pub fn combine(self: *Keyboard, msg: *Message) ?input.KeyEvent {
+        const accent = self.accent orelse {
+            self.accent = msg.dead_char;
+            return null;
+        };
+
+        // Windows keeps the accent for keys that type nothing and for the
+        // control characters of Ctrl. Other control characters come after the
+        // accent.
+        if (msg.dead_char == null and !isText(msg.chars)) return null;
+        self.accent = msg.dead_char;
+
+        const combined = msg.chars.len == 0 or msg.chars[0] != accent or
+            (msg.chars.len == 1 and msg.dead_char == null);
+        if (combined) return null;
+        msg.chars = msg.chars[1..];
+
+        const len = std.unicode.utf16LeToUtf8(&self.accent_utf8, &.{accent}) catch return null;
+        return .{ .utf8 = self.accent_utf8[0..len] };
+    }
+
     /// Returns the event for a message, or null if there is nothing to tell
     /// the core. Its text is valid until the next call.
+    ///
+    /// The press and the release of a dead key are composing, so the core
+    /// sends nothing for them. The text of the press is the accent to show.
     pub fn event(self: *Keyboard, msg: Message) ?input.KeyEvent {
         // An input method is using the key.
         if (msg.vk == windows.VK_PROCESSKEY) return null;
@@ -76,12 +122,12 @@ pub const Keyboard = struct {
         else
             .press;
 
-        const pressed_char = &self.pressed_chars[
-            if (msg.info.scan_code == 0)
-                0x200 | (msg.vk & 0xFF)
-            else
-                @as(u16, @intFromBool(msg.info.extended)) << 8 | msg.info.scan_code
-        ];
+        const index: usize = if (msg.info.scan_code == 0)
+            0x200 | (msg.vk & 0xFF)
+        else
+            @as(u16, @intFromBool(msg.info.extended)) << 8 | msg.info.scan_code;
+        const pressed_char = &self.pressed_chars[index];
+        if (action != .release) self.pressed_dead.setValue(index, msg.dead_char != null);
 
         // Injected text comes as one press per UTF-16 unit, so put surrogate
         // pairs back together.
@@ -110,12 +156,21 @@ pub const Keyboard = struct {
         pressed_char.* = if (std.unicode.utf16IsHighSurrogate(char)) 0 else char;
 
         const key = physicalKey(msg);
-        const utf8 = self.text(chars, msg);
+        const utf8 = self.text(if (msg.dead_char) |*accent| accent[0..1] else chars, msg);
+
+        // Text that comes with both Ctrl and Alt held means that they are
+        // AltGr, which types text. Otherwise they don't type anything.
+        const altgr = msg.mods.ctrl and msg.mods.alt and isText(chars);
         return .{
             .action = action,
             .key = key,
             .mods = eventMods(key, action, msg.mods),
-            .consumed_mods = .{ .shift = utf8.len > 0 and msg.mods.shift },
+            .consumed_mods = .{
+                .shift = utf8.len > 0 and msg.mods.shift,
+                .ctrl = altgr,
+                .alt = altgr,
+            },
+            .composing = self.pressed_dead.isSet(index),
             .utf8 = utf8,
             .unshifted_codepoint = unshiftedCodepoint(msg.chars_unmodified),
             .win32 = .{
@@ -275,7 +330,11 @@ fn expectBytes(
     var keyboard: Keyboard = .{};
     var buf: [256]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&buf);
-    for (messages) |msg| {
+    for (messages) |original| {
+        var msg = original;
+        if (keyboard.combine(&msg)) |event| {
+            try input.key_encode.encode(&writer, event, opts);
+        }
         const event = keyboard.event(msg) orelse continue;
         try input.key_encode.encode(&writer, event, opts);
     }
@@ -333,6 +392,159 @@ test "ctrl and alt" {
         .{ .{ .vk = 'C', .info = .{ .scan_code = 0x2E }, .mods = .{ .ctrl = true }, .chars = &.{0x03}, .chars_without_ctrl = &.{0x0441}, .chars_unmodified = &.{0x0441} }, "\x03" },
     };
     for (cases) |case| try expectBytes(test_legacy, &.{case[0]}, case[1]);
+}
+
+test "AltGr" {
+    // AltGr is the right Alt key, for which Windows also presses the left Ctrl
+    // key. This is German AltGr+Q.
+    const ctrl: input.Mods = .{ .ctrl = true };
+    const altgr: input.Mods = .{ .ctrl = true, .alt = true, .sides = .{ .alt = .right } };
+    const at: Message = .{
+        .vk = 'Q',
+        .info = .{ .scan_code = 0x10 },
+        .mods = altgr,
+        .chars = &.{'@'},
+        .chars_without_ctrl = &.{'q'},
+        .chars_unmodified = &.{'q'},
+    };
+
+    var keyboard: Keyboard = .{};
+    const event = keyboard.event(at).?;
+    try std.testing.expectEqualStrings("@", event.utf8);
+    try std.testing.expectEqual(input.Mods{ .ctrl = true, .alt = true }, event.consumed_mods);
+
+    // The record is from the "win32: other layouts" test of the key encoder.
+    try expectBytes(test_win32, &.{at}, "\x1b[81;16;64;1;9;1_");
+    try expectBytes(test_kitty, &.{at}, "@");
+    try expectBytes(test_legacy, &.{at}, "@");
+    try expectBytes(.{ .alt_esc_prefix = true, .modify_other_keys_state_2 = true }, &.{at}, "@");
+
+    // German AltGr+E and AltGr with "+"
+    for ([_]struct { u16, []const u8 }{ .{ 0x20AC, "€" }, .{ '~', "~" } }) |case| {
+        var msg = at;
+        msg.chars = &.{case[0]};
+        try expectBytes(test_legacy, &.{msg}, case[1]);
+    }
+
+    // Programs get the Ctrl key that Windows presses, as in a console.
+    try expectBytes(test_win32, &.{
+        .{ .vk = 0x11, .info = .{ .scan_code = 0x1D }, .mods = ctrl },
+        .{ .vk = 0x12, .info = .{ .scan_code = 0x38, .extended = true }, .mods = altgr },
+        at,
+        .{ .vk = 'Q', .info = .{ .scan_code = 0x10, .was_down = true, .up = true }, .mods = altgr },
+        .{ .vk = 0x11, .info = .{ .scan_code = 0x1D, .was_down = true, .up = true }, .mods = .{ .alt = true, .sides = .{ .alt = .right } } },
+        .{ .vk = 0x12, .info = .{ .scan_code = 0x38, .extended = true, .was_down = true, .up = true } },
+    }, "\x1b[17;29;0;1;8;1_\x1b[18;56;0;1;265;1_" ++
+        "\x1b[81;16;64;1;9;1_\x1b[81;16;64;0;9;1_" ++
+        "\x1b[17;29;0;0;1;1_\x1b[18;56;0;0;256;1_");
+
+    // With Shift, which is then also part of what typed the text.
+    var shifted = at;
+    shifted.mods.shift = true;
+    shifted.chars = &.{0x1E9E};
+    try std.testing.expectEqual(
+        input.Mods{ .shift = true, .ctrl = true, .alt = true },
+        keyboard.event(shifted).?.consumed_mods,
+    );
+
+    // Ctrl+Alt that types nothing is a shortcut.
+    try std.testing.expectEqual(
+        input.Mods{},
+        keyboard.event(testC(.{ .scan_code = 0x2E }, .{ .ctrl = true, .alt = true }, &.{})).?.consumed_mods,
+    );
+}
+
+/// A press or release of the German "^" key, which is a dead key.
+fn testCircumflex(up: bool, chars: []const u16, dead_char: ?u16) Message {
+    return .{
+        .vk = 0xDC,
+        .info = .{ .scan_code = 0x29, .was_down = up, .up = up },
+        .chars = chars,
+        .dead_char = dead_char,
+        .chars_unmodified = &.{'^'},
+    };
+}
+
+fn testLetter(vk: u16, scan_code: u8, char: u16, chars: []const u16) Message {
+    return .{
+        .vk = vk,
+        .info = .{ .scan_code = scan_code },
+        .chars = chars,
+        .chars_unmodified = &.{char},
+    };
+}
+
+test "dead keys" {
+    // What Windows types after "^" on a German keyboard.
+    const dead = testCircumflex(false, &.{}, '^');
+    const dead_release = testCircumflex(true, &.{}, null);
+    const e = testLetter('E', 0x12, 'e', &.{0xEA});
+    const x = testLetter('X', 0x2D, 'x', &.{ '^', 'x' });
+    const enter: Message = .{ .vk = 0x0D, .info = .{ .scan_code = 0x1C }, .chars = &.{ '^', '\r' } };
+    const backspace: Message = .{ .vk = 0x08, .info = .{ .scan_code = 0x0E }, .chars = &.{ '^', 0x08 } };
+
+    const Case = struct { []const Message, []const u8 };
+    const text_cases = [_]Case{
+        // The dead key itself sends nothing.
+        .{ &.{ dead, dead_release }, "" },
+        // The key combines with the accent, or types both.
+        .{ &.{ dead, dead_release, e }, "ê" },
+        .{ &.{ dead, dead_release, x }, "^x" },
+        .{ &.{ dead, dead_release, testLetter(0x20, 0x39, ' ', &.{'^'}) }, "^" },
+        // Two dead keys, the same or another
+        .{ &.{ dead, dead_release, testCircumflex(false, &.{ '^', '^' }, null) }, "^^" },
+        .{ &.{ dead, dead_release, testLetter(0xDD, 0x0D, 0xB4, &.{ '^', 0xB4 }) }, "^´" },
+        // Keys that don't type text still do what they do.
+        .{ &.{ dead, dead_release, enter }, "^\r" },
+        .{ &.{ dead, dead_release, backspace }, "^\x7f" },
+    };
+    for (text_cases) |case| try expectBytes(test_legacy, case[0], case[1]);
+
+    // The dead key sends nothing in the modes that report every key either.
+    const kitty_cases = [_]Case{
+        .{ &.{ dead, dead_release, e }, "ê" },
+        .{ &.{ dead, dead_release, x }, "^x" },
+        .{ &.{ dead, dead_release, backspace }, "^\x7f" },
+    };
+    for (kitty_cases) |case| try expectBytes(test_kitty, case[0], case[1]);
+    const win32_cases = [_]Case{
+        .{ &.{ dead, dead_release, e }, "\x1b[69;18;234;1;0;1_" },
+        .{ &.{ dead, dead_release, x }, "^\x1b[88;45;120;1;0;1_" },
+        .{ &.{ dead, dead_release, enter }, "^\x1b[13;28;13;1;0;1_" },
+    };
+    for (win32_cases) |case| try expectBytes(test_win32, case[0], case[1]);
+}
+
+test "the accent of a dead key is shown until it is typed" {
+    const Case = struct { Message, ?u16 };
+    const cases = [_]Case{
+        .{ testCircumflex(false, &.{}, '^'), '^' },
+        .{ testCircumflex(true, &.{}, null), '^' },
+        // Keys that type nothing leave the accent. Windows also does so for
+        // the control characters of Ctrl.
+        .{ .{ .vk = 0x10, .info = .{ .scan_code = 0x2A } }, '^' },
+        .{ .{ .vk = 0x25, .info = .{ .scan_code = 0x4B, .extended = true } }, '^' },
+        .{ testC(.{ .scan_code = 0x2E }, .{ .ctrl = true }, &.{0x03}), '^' },
+        .{ testLetter('E', 0x12, 'e', &.{0xEA}), null },
+        // Spanish AltGr+4 is a dead key too.
+        .{ .{ .vk = '4', .info = .{ .scan_code = 0x05 }, .mods = .{ .ctrl = true, .alt = true }, .dead_char = '~' }, '~' },
+        .{ testLetter('X', 0x2D, 'x', &.{ '~', 'x' }), null },
+    };
+
+    var keyboard: Keyboard = .{};
+    for (cases) |case| {
+        var msg = case[0];
+        _ = keyboard.combine(&msg);
+        try std.testing.expectEqual(case[1], keyboard.accent);
+
+        const event = keyboard.event(msg).?;
+        if (msg.dead_char) |char| {
+            var buf: [3]u8 = undefined;
+            const len = try std.unicode.utf8Encode(char, &buf);
+            try std.testing.expect(event.composing);
+            try std.testing.expectEqualStrings(buf[0..len], event.utf8);
+        } else if (!msg.info.up) try std.testing.expect(!event.composing);
+    }
 }
 
 test "keys without text" {
