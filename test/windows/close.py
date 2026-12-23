@@ -32,7 +32,7 @@ ALT = (0x12, 0xA4)
 CTRL_SHIFT = (0x11, 0xA2, 0x10, 0xA0)
 
 user32.GetFocus.restype = w.HWND
-user32.IsWindowVisible.argtypes = [w.HWND]
+user32.GetWindowLongW.argtypes = [w.HWND, c.c_int]
 user32.IsWindowEnabled.argtypes = [w.HWND]
 user32.IsIconic.argtypes = [w.HWND]
 user32.GetWindowTextW.argtypes = [w.HWND, w.LPWSTR, c.c_int]
@@ -60,6 +60,12 @@ def class_name(hwnd):
     return buf.value
 
 
+def visible(hwnd):
+    """IsWindowVisible is always false in a window station of its own, because
+    not even the desktop is visible there."""
+    return user32.GetWindowLongW(hwnd, -16) & 0x10000000  # GWL_STYLE, WS_VISIBLE
+
+
 def enumerate_windows(function, *args):
     found = []
 
@@ -79,7 +85,7 @@ def dialogs(window):
         pid = w.DWORD()
         user32.GetWindowThreadProcessId(hwnd, c.byref(pid))
         if (pid.value == window.process.pid and class_name(hwnd) == "#32770"
-                and user32.IsWindowVisible(hwnd)):
+                and visible(hwnd)):
             found.append(hwnd)
     return found
 
@@ -87,7 +93,7 @@ def dialogs(window):
 def buttons(dialog):
     return [text(child)
             for child in enumerate_windows(user32.EnumChildWindows, w.HWND(dialog))
-            if class_name(child) == "Button" and user32.IsWindowVisible(child)]
+            if class_name(child) == "Button" and visible(child)]
 
 
 class Closer:
@@ -154,9 +160,9 @@ def open_window(exe, *options):
     return keys.open_window(exe, options, (os.path.abspath(__file__), "--shell"))
 
 
-def main(exe, visible):
+def main(exe, on_screen):
     user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
-    checks = keys.Checks(None, visible)
+    checks = keys.Checks(None, on_screen)
     report = checks.report
 
     with open_window(exe, "--confirm-close-surface=true",
@@ -194,7 +200,7 @@ def main(exe, visible):
         title = text(window.hwnd)
         report("the title still changes behind the dialog",
                keys.wait_for(lambda: text(window.hwnd) != title, 2))
-        if visible:
+        if on_screen:
             picture = window.picture()
             report("the terminal is still drawn behind the dialog",
                    keys.wait_for(lambda: window.picture() != picture, 2))
@@ -226,7 +232,7 @@ def main(exe, visible):
             report(f"{way} closes without asking", code == 0, f": exit code {code}")
 
     print(f"{checks.failed} failed" if checks.failed else "all passed")
-    if not visible:
+    if not on_screen:
         print("not checked without --visible: what the window shows")
     return 1 if checks.failed else 0
 
@@ -235,7 +241,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--shell"]:
         sys.exit(shell(sys.argv[2]))
     if sys.argv[1:2] == ["--run"]:
-        sys.exit(main(sys.argv[2], visible=False))
+        sys.exit(main(sys.argv[2], on_screen=False))
 
     parser = argparse.ArgumentParser(description="Closes a real Ghostty window.")
     parser.add_argument("exe", nargs="?", default="zig-out/bin/ghostty.exe")
@@ -244,5 +250,5 @@ if __name__ == "__main__":
     options = parser.parse_args()
     exe = os.path.abspath(options.exe)
     if options.visible:
-        sys.exit(main(exe, visible=True))
+        sys.exit(main(exe, on_screen=True))
     sys.exit(keys.on_own_desktop(__file__, exe))

@@ -3,6 +3,7 @@ const Self = @This();
 
 const std = @import("std");
 const apprt = @import("../../apprt.zig");
+const configpkg = @import("../../config.zig");
 const global = @import("../../global.zig");
 const renderer = @import("../../renderer.zig");
 const windows = @import("../../os/main.zig").windows;
@@ -16,6 +17,7 @@ const clipboard = @import("clipboard.zig");
 const ime = @import("ime.zig");
 const key = @import("key.zig");
 const message = @import("message.zig");
+const preview = @import("preview.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -38,6 +40,10 @@ dialog: Dialog = .{},
 /// The shell exited while a dialog was open, so the window has to close once
 /// the dialog is gone.
 close_after_dialog: bool = false,
+
+/// The clipboard request that the user is being asked about, or will be once
+/// the message for it arrives.
+confirmation: ?Confirmation = null,
 
 keyboard: key.Keyboard = .{},
 input_method: ime.Ime = .{},
@@ -65,6 +71,14 @@ const DeadKey = struct {
     vk: u16,
     scan_code: u8,
     state: [256]u8,
+};
+
+/// A clipboard request that waits for the user, with a copy of what completes
+/// it. The clipboard may have changed by the time that the user answers.
+const Confirmation = struct {
+    arena: std.heap.ArenaAllocator,
+    request: apprt.ClipboardRequest,
+    complete: CoreSurface.CompleteClipboard,
 };
 
 /// Create the window, which starts hidden, and the terminal in it. Destroying
@@ -165,6 +179,7 @@ fn wndProc(
         windows.WM_CLOSE => self.post(App.WM_CLOSE_REQUEST),
         App.WM_CLOSE_REQUEST => self.closeRequested(),
         App.WM_SHELL_EXITED => self.shellExited(),
+        App.WM_CONFIRM_CLIPBOARD => self.confirmClipboard(),
 
         // The render thread draws, so just ask it for a frame.
         windows.WM_PAINT => {
@@ -246,6 +261,15 @@ fn wndProc(
 fn destroyed(self: *Self) void {
     const app = self.app;
     app.core_app.deleteSurface(self);
+
+    if (self.confirmation) |*confirmation| {
+        switch (confirmation.request) {
+            inline .kitty_read, .kitty_write => |kitty| kitty.destroy(),
+            .paste, .list, .osc_52_read, .osc_52_write => {},
+        }
+        confirmation.arena.deinit();
+        self.confirmation = null;
+    }
 
     // Deinitializing waits for the surface's threads. Those can in turn wait
     // for us, to make room in the full app mailbox or to handle a message
@@ -690,27 +714,27 @@ pub fn close(self: *Self, process_active: bool) void {
 }
 
 fn post(self: *Self, msg: windows.UINT) void {
+    self.tryPost(msg) catch {};
+}
+
+fn tryPost(self: *Self, msg: windows.UINT) error{PostFailed}!void {
     if (!user32.PostMessageW(self.hwnd, msg, 0, 0).toBool()) {
         log.warn("failed to post message msg=0x{x} err={}", .{ msg, windows.GetLastError() });
+        return error.PostFailed;
     }
 }
 
 /// The user wants to close the window. This may destroy the surface.
 fn closeRequested(self: *Self) void {
-    if (self.dialog.isOpen()) return;
+    if (self.isAsking()) return;
     if (self.core_surface.needsConfirmQuit()) {
-        // The dialog of a minimized window opens in the corner of the screen,
-        // without showing what it is about.
-        if (user32.IsIconic(self.hwnd).toBool()) {
-            _ = user32.ShowWindow(self.hwnd, windows.SW_RESTORE);
-        }
         switch (self.ask(.{
             .title = L("Close Window?"),
             .body = L("All terminal sessions in this window will be terminated."),
             .accept = L("Close"),
             .cancel = L("Cancel"),
             .default = .accept,
-        })) {
+        }).answer) {
             .accept => {},
             .cancel => return,
         }
@@ -729,12 +753,22 @@ fn shellExited(self: *Self) void {
     _ = user32.DestroyWindow(self.hwnd);
 }
 
+/// Whether a dialog is open or about to be.
+fn isAsking(self: *const Self) bool {
+    return self.dialog.isOpen() or self.confirmation != null;
+}
+
 /// Show a dialog and wait for the answer. This must not be called from a
 /// callback of the core.
-fn ask(self: *Self, options: Dialog.Options) Dialog.Answer {
-    const answer = self.dialog.show(self.hwnd, options);
+fn ask(self: *Self, options: Dialog.Options) Dialog.Response {
+    // The dialog of a minimized window opens in the corner of the screen,
+    // without showing what it is about.
+    if (user32.IsIconic(self.hwnd).toBool()) {
+        _ = user32.ShowWindow(self.hwnd, windows.SW_RESTORE);
+    }
+    const response = self.dialog.show(self.hwnd, options);
     if (self.close_after_dialog) self.post(App.WM_SHELL_EXITED);
-    return answer;
+    return response;
 }
 
 pub fn getTitle(self: *Self) ?[:0]const u8 {
@@ -815,21 +849,155 @@ pub fn clipboardRequest(
     return .started;
 }
 
-/// Give the core what it asked for. This consumes the request, even if it
-/// fails.
+/// Give the core what it asked for, after asking the user if that is needed.
+/// This consumes the request, even if it fails.
 fn completeClipboardRequest(
     self: *Self,
     state: apprt.ClipboardRequest,
     complete: CoreSurface.CompleteClipboard,
 ) void {
     self.core_surface.completeClipboardRequest(state, complete) catch |err| switch (err) {
-        // TODO(win32): ask the user.
-        error.UnsafePaste, error.UnauthorizedPaste => {
-            log.info("denying a clipboard request that needs confirmation err={}", .{err});
-            self.core_surface.denyClipboardRequest(state);
-        },
+        error.UnsafePaste, error.UnauthorizedPaste => self.requestConfirmation(state, complete),
         else => log.err("error completing clipboard request err={}", .{err}),
     };
+}
+
+/// Ask the user about a clipboard request once the core has returned. If
+/// something else is being asked, this denies the request instead, so that a
+/// program can't pile up dialogs. This consumes the request.
+fn requestConfirmation(
+    self: *Self,
+    request: apprt.ClipboardRequest,
+    complete: CoreSurface.CompleteClipboard,
+) void {
+    if (self.isAsking()) {
+        log.info("denying a clipboard request because the user is already being asked", .{});
+        self.core_surface.denyClipboardRequest(request);
+        return;
+    }
+    self.scheduleConfirmation(request, complete) catch |err| {
+        log.warn("failed to ask about a clipboard request err={}", .{err});
+        self.core_surface.denyClipboardRequest(request);
+    };
+}
+
+fn scheduleConfirmation(
+    self: *Self,
+    request: apprt.ClipboardRequest,
+    complete: CoreSurface.CompleteClipboard,
+) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(self.app.core_app.alloc);
+    errdefer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const contents = try arena.alloc(terminal.clipboard.Content, complete.contents.len);
+    for (contents, complete.contents) |*copy, content| copy.* = .{
+        .mime = try arena.dupe(u8, content.mime),
+        .data = try arena.dupe(u8, content.data),
+    };
+    const available = try arena.alloc([]const u8, complete.available.len);
+    for (available, complete.available) |*copy, mime| copy.* = try arena.dupe(u8, mime);
+
+    try self.tryPost(App.WM_CONFIRM_CLIPBOARD);
+    self.confirmation = .{
+        .arena = arena_state,
+        .request = request,
+        .complete = .{ .contents = contents, .available = available },
+    };
+}
+
+/// Ask the user about the clipboard request that waits for it.
+fn confirmClipboard(self: *Self) void {
+    const confirmation = if (self.confirmation) |*v| v else return;
+    defer {
+        confirmation.arena.deinit();
+        self.confirmation = null;
+    }
+    const request = confirmation.request;
+    const surface = &self.core_surface;
+
+    const response = self.askClipboard(confirmation) catch |err| response: {
+        log.warn("failed to ask about a clipboard request err={}", .{err});
+        break :response Dialog.Response{ .answer = .cancel };
+    };
+    switch (response.answer) {
+        .accept => {
+            var complete = confirmation.complete;
+            complete.confirmed = true;
+            complete.remember = response.remember;
+            self.completeClipboardRequest(request, complete);
+        },
+
+        // This has to come before the policy changes, because the reply to a
+        // read asserts that reads aren't denied.
+        .cancel => surface.denyClipboardRequest(request),
+    }
+
+    // The core remembers the rest itself. Reloading the configuration resets
+    // these.
+    if (response.remember) {
+        const access: configpkg.ClipboardAccess = switch (response.answer) {
+            .accept => .allow,
+            .cancel => .deny,
+        };
+        switch (request) {
+            .osc_52_read => surface.config.clipboard_read = access,
+            .osc_52_write => surface.config.clipboard_write = access,
+            .paste, .list, .kitty_read, .kitty_write => {},
+        }
+    }
+}
+
+fn askClipboard(self: *Self, confirmation: *Confirmation) !Dialog.Response {
+    const arena = confirmation.arena.allocator();
+    const request = confirmation.request;
+
+    const contents = switch (request) {
+        .kitty_write => |kitty| try preview.format(arena, kitty.contents),
+        else => try preview.format(arena, confirmation.complete.contents),
+    };
+    const explanation = switch (request) {
+        .paste => "Pasting this text into the terminal may be dangerous as it looks like " ++
+            "some commands may be executed.",
+        .osc_52_read, .kitty_read => "An application is attempting to read from the clipboard. " ++
+            "The current clipboard contents are shown below.",
+        .osc_52_write, .kitty_write => "An application is attempting to write to the clipboard. " ++
+            "The current clipboard contents are shown below.",
+        // This only tells the program which formats there are.
+        .list => unreachable,
+    };
+    const body = try message.utf16Alloc(
+        arena,
+        try arena.print("{s}\n\n{s}", .{ explanation, contents }),
+    );
+
+    return self.ask(switch (request) {
+        .paste => .{
+            .title = L("Warning: Potentially Unsafe Paste"),
+            .body = body,
+            .accept = L("Paste"),
+            .cancel = L("Cancel"),
+            .default = .cancel,
+        },
+        else => .{
+            .title = L("Authorize Clipboard Access"),
+            .body = body,
+            .accept = L("Allow"),
+            .cancel = L("Deny"),
+            .default = .cancel,
+            .remember = switch (request) {
+                .osc_52_read, .osc_52_write => L("Remember choice until the configuration is reloaded"),
+
+                // The password is what a later request is recognized by.
+                inline .kitty_read, .kitty_write => |kitty| if (kitty.pw.len > 0)
+                    L("If allowed, also allow future requests with the same token")
+                else
+                    null,
+
+                .paste, .list => null,
+            },
+        },
+    });
 }
 
 pub fn setClipboard(
@@ -840,10 +1008,16 @@ pub fn setClipboard(
 ) !void {
     if (!self.supportsClipboard(clipboard_type)) return;
 
-    // TODO(win32): ask the user.
     if (confirm) {
-        log.info("denying a clipboard write that needs confirmation", .{});
-        return;
+        // Only OSC 52 gets here, which writes a single text.
+        for (contents) |content| {
+            if (!terminal.clipboard.isTextMime(content.mime)) continue;
+            self.requestConfirmation(.{ .osc_52_write = clipboard_type }, .{
+                .contents = &.{.{ .mime = content.mime, .data = content.data }},
+            });
+            return;
+        }
+        return error.UnsupportedMime;
     }
 
     try clipboard.write(

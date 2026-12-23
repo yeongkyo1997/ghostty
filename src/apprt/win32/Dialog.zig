@@ -37,6 +37,16 @@ pub const Options = struct {
 
     /// The button that Enter presses. Escape and the X always cancel.
     default: Answer,
+
+    /// The label of a checkbox to remember the answer, or null for none.
+    remember: ?windows.LPCWSTR = null,
+};
+
+pub const Response = struct {
+    answer: Answer,
+
+    /// Whether the user checked the checkbox, regardless of the answer.
+    remember: bool = false,
 };
 
 pub fn isOpen(self: *const Dialog) bool {
@@ -45,7 +55,7 @@ pub fn isOpen(self: *const Dialog) bool {
 
 /// Show the dialog and wait for the answer. If it can't be shown, the answer
 /// is to cancel.
-pub fn show(self: *Dialog, parent: windows.HWND, options: Options) Answer {
+pub fn show(self: *Dialog, parent: windows.HWND, options: Options) Response {
     std.debug.assert(!self.isOpen());
     self.state = .opening;
     defer self.state = .closed;
@@ -55,24 +65,31 @@ pub fn show(self: *Dialog, parent: windows.HWND, options: Options) Answer {
         .{ .nButtonID = @backingInt(Answer.cancel), .pszButtonText = options.cancel },
     };
     var button: c_int = 0;
+    var remember: windows.BOOL = .FALSE;
     const result = comctl32.TaskDialogIndirect(&.{
         .hwndParent = parent,
         .dwFlags = windows.TDF_ALLOW_DIALOG_CANCELLATION |
-            windows.TDF_POSITION_RELATIVE_TO_WINDOW,
+            windows.TDF_POSITION_RELATIVE_TO_WINDOW |
+            // Long lines would otherwise be cut off without a sign of it.
+            windows.TDF_SIZE_TO_CONTENT,
         .pszWindowTitle = L("Ghostty"),
         .pszMainInstruction = options.title,
         .pszContent = options.body,
         .cButtons = buttons.len,
         .pButtons = &buttons,
         .nDefaultButton = @backingInt(options.default),
+        .pszVerificationText = options.remember,
         .pfCallback = &callback,
         .lpCallbackData = @bitCast(@intFromPtr(self)),
-    }, &button, null, null);
+    }, &button, null, &remember);
     if (result != windows.S_OK) {
         log.err("failed to show a dialog hresult=0x{x}", .{@as(u32, @bitCast(result))});
-        return .cancel;
+        return .{ .answer = .cancel };
     }
-    return if (button == @backingInt(Answer.accept)) .accept else .cancel;
+    return .{
+        .answer = if (button == @backingInt(Answer.accept)) .accept else .cancel,
+        .remember = remember.toBool(),
+    };
 }
 
 /// Close the dialog as if the user had canceled it. The call to `show` only

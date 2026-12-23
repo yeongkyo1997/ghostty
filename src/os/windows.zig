@@ -287,6 +287,7 @@ pub const SW_SHOWMAXIMIZED = 3;
 pub const SYNCHRONIZE = 0x00100000;
 pub const TDF_ALLOW_DIALOG_CANCELLATION = 0x0008;
 pub const TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000;
+pub const TDF_SIZE_TO_CONTENT = 0x01000000;
 pub const TDM_CLICK_BUTTON = 0x0466;
 pub const TDN_CREATED = 0;
 /// ToUnicodeEx wFlags: don't change the state of the keyboard, such as a

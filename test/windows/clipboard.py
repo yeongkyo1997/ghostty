@@ -4,13 +4,15 @@
     python test/windows/clipboard.py [ghostty.exe]
 
 Checks what gets on the clipboard and what the shell gets from it, with keys,
-OSC 52, and OSC 5522. Only the standard library is needed. Exits with 1 if a
+OSC 52, and OSC 5522, and what the dialogs that ask first do. Only the standard
+library is needed. Exits with 1 if a
 check failed.
 
 This runs in a window station of its own, which has its own clipboard. The
 clipboard of the user stays as it is. That a program such as Word understands
 the HTML has to be checked by hand. Reading with OSC 52 isn't checked, because
-ConPTY doesn't pass the request on to the terminal.
+ConPTY doesn't pass the request on to the terminal. What the dialogs say isn't
+checked either, because Windows doesn't draw them here.
 """
 
 import argparse
@@ -35,6 +37,7 @@ CF_TEXT, CF_UNICODETEXT = 1, 13
 A, C, H, V = (0x41, 0x1E), (0x43, 0x2E), (0x48, 0x23), (0x56, 0x2F)
 
 WM_KILLFOCUS, WM_DESTROYCLIPBOARD = 0x8, 0x307
+TDM_CLICK_BUTTON, TDM_CLICK_VERIFICATION, IDOK = 0x466, 0x471, 1
 WNDPROC = c.WINFUNCTYPE(c.c_ssize_t, w.HWND, w.UINT, c.c_size_t, c.c_ssize_t)
 
 kernel32 = c.WinDLL("kernel32", use_last_error=True)
@@ -62,7 +65,7 @@ CF_HTML = user32.RegisterClipboardFormatW("HTML Format")
 
 def shell(path):
     """Runs in the terminal: write the input to a file, and print what is in
-    another file each time that it appears."""
+    another file each time that it appears, until told to exit."""
     kernel32.GetStdHandle.restype = w.HANDLE
     kernel32.SetConsoleMode.argtypes = [w.HANDLE, w.DWORD]
     kernel32.ReadConsoleW.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.c_void_p, c.c_void_p]
@@ -78,7 +81,7 @@ def shell(path):
                 f.write(bytes(buf)[: count.value * 2])
 
     threading.Thread(target=read, daemon=True).start()
-    while True:
+    while not os.path.exists(path + ".exit"):
         if os.path.exists(path + ".print"):
             with open(path + ".print", "rb") as f:
                 data = f.read()
@@ -217,6 +220,28 @@ class Test:
     def paste(self):
         self.closer.press(V, CTRL_SHIFT)
 
+    def asked(self, name, *buttons):
+        dialog = self.closer.dialog()
+        if not dialog:
+            raise RuntimeError(f"{name} doesn't ask")
+        self.equal(f"{name} asks", close.buttons(dialog), list(buttons))
+        return dialog
+
+    def not_asked(self, name):
+        time.sleep(0.3)
+        self.checks.report(f"{name} doesn't ask", not close.dialogs(self.window))
+
+    def answer(self, dialog, accept, remember=False):
+        """Accept with the button, or press Enter for the default."""
+        if remember:
+            user32.PostMessageW(dialog, TDM_CLICK_VERIFICATION, 1, 0)
+        if accept:
+            user32.PostMessageW(dialog, TDM_CLICK_BUTTON, IDOK, 0)
+        else:
+            self.closer.answer(0x0D)
+        if not self.closer.dialog_gone():
+            raise RuntimeError("the dialog stays open")
+
     def equal(self, name, actual, expected):
         self.checks.report(name, actual == expected,
                            f": expected {expected!r}, got {actual!r}")
@@ -325,13 +350,53 @@ def allowed(test):
     test.on_clipboard("the write waited", "waited")
 
 
+PASTE, ACCESS = ("Paste", "Cancel"), ("Allow", "Deny")
+
+
 def asks(test):
     """The defaults, where some of it needs to be confirmed."""
     put("a\r\nb")
     test.paste()
-    test.typed("an unsafe paste is denied", "")
+    test.answer(test.asked("an unsafe paste", *PASTE), accept=False)
+    test.typed("Enter cancels an unsafe paste", "")
+    test.paste()
+    dialog = test.asked("an unsafe paste again", *PASTE)
+    put("changed")
+    test.answer(dialog, accept=True)
+    test.typed("the paste is what the dialog showed", "a\rb")
+    put("a\r\nb")
+
+    data = OK + osc5522(f"type=read:status=DATA:mime={TEXT}", b64("a\nb")) + DONE
+    denied = osc5522("type=read:status=EPERM")
     test.print(osc5522("type=read", TEXT))
-    test.typed("OSC 5522 read is denied", osc5522("type=read:status=EPERM"))
+    dialog = test.asked("OSC 5522 read", *ACCESS)
+    test.print(osc5522("type=read", TEXT) * 2)
+    test.typed("OSC 5522 reads behind the dialog are denied", denied * 2)
+    test.print(osc5522("type=read", LIST))
+    test.checks.report("OSC 5522 list works behind the dialog",
+                       "status=DONE" in test.window.typed())
+    test.closer.title_bar()
+    time.sleep(0.3)
+    test.equal("only one dialog at a time", close.dialogs(test.window), [dialog])
+    test.answer(dialog, accept=False)
+    test.typed("Enter denies OSC 5522 read", denied)
+    test.not_asked("closing the window behind the dialog")
+    test.print(osc5522("type=read", TEXT) * 2)
+    test.answer(test.asked("two OSC 5522 reads", *ACCESS), accept=True)
+    test.typed("the first is allowed and the second is denied", denied + data)
+    test.not_asked("the second read")
+
+    read = osc5522(f"type=read:pw={b64('secret')}:name={b64('test')}", TEXT)
+    for accept in (False, True):
+        test.print(read)
+        test.answer(test.asked("OSC 5522 read with a password", *ACCESS), accept, remember=True)
+        test.typed("the answer" if accept else "a denied read isn't remembered",
+                   data if accept else denied)
+    test.print(read)
+    test.typed("an allowed read is remembered", data)
+    test.print(osc5522("type=read", TEXT))
+    test.answer(test.asked("OSC 5522 read without the password", *ACCESS), accept=False)
+    test.window.typed()
 
     test.print("\x1b[?5522h")
     test.paste()
@@ -348,10 +413,47 @@ def asks(test):
 def asks_to_write(test):
     put("old")
     test.print(osc52("c", b64("new")))
-    test.on_clipboard("OSC 52 write is denied", "old")
+    test.answer(test.asked("OSC 52 write", *ACCESS), accept=False)
+    test.on_clipboard("Enter denies OSC 52 write", "old")
+    test.print(osc52("c", b64("first\nline")) + osc52("c", b64("second")))
+    test.answer(test.asked("OSC 52 write again", *ACCESS), accept=True)
+    test.on_clipboard("OSC 52 write is allowed", "first\r\nline")
+    test.not_asked("a second write behind the dialog")
+
+    write = kitty_write([("text/plain", "kitty"), ("text/html", "<b>kitty</b>")])
+    test.print(write)
+    test.answer(test.asked("OSC 5522 write", *ACCESS), accept=False)
+    test.typed("Enter denies OSC 5522 write", osc5522("type=write:status=EPERM"))
+    test.on_clipboard("a denied write changes nothing", "first\r\nline")
+    test.print(write)
+    test.answer(test.asked("OSC 5522 write again", *ACCESS), accept=True)
+    test.typed("OSC 5522 write is allowed", osc5522("type=write:status=DONE"))
+    test.equal("OSC 5522 writes everything", (get_text(), get_html()),
+               ("kitty", "<b>kitty</b>"))
+
+    test.print(osc52("c", b64("remembered")))
+    test.answer(test.asked("OSC 52 write to remember", *ACCESS), accept=True, remember=True)
+    test.print(osc52("c", b64("not asked")))
+    test.not_asked("OSC 52 write after an allowed one is remembered")
+    test.on_clipboard("an allowed OSC 52 write is remembered", "not asked")
+
+
+def denies_and_exits(test):
+    put("old")
     test.print(kitty_write([("text/plain", "new")]))
-    test.typed("OSC 5522 write is denied", osc5522("type=write:status=EPERM"))
-    test.on_clipboard("a denied write changes nothing", "old")
+    dialog = test.asked("OSC 5522 write before the shell exits", *ACCESS)
+    test.answer(dialog, accept=False)
+    test.print(osc52("c", b64("new")))
+    test.answer(test.asked("OSC 52 write to deny for good", *ACCESS), accept=False, remember=True)
+    test.print(osc52("c", b64("new")))
+    test.not_asked("OSC 52 write after a denied one is remembered")
+    test.on_clipboard("a denied OSC 52 write is remembered", "old")
+
+    test.print(osc5522("type=read", TEXT))
+    test.asked("OSC 5522 read before the shell exits", *ACCESS)
+    open(test.window.output + ".exit", "w").close()
+    code = test.closer.exited()
+    test.checks.report("the shell exits behind the dialog", code == 0, f": exit code {code}")
 
 
 def main(exe):
@@ -361,6 +463,7 @@ def main(exe):
          "--keybind=ctrl+shift+h=copy_to_clipboard:html"),
         (asks,),
         (asks_to_write, "--clipboard-write=ask"),
+        (denies_and_exits, "--clipboard-write=ask"),
     ]:
         with open_window(exe, *options) as window:
             run(Test(window, checks))

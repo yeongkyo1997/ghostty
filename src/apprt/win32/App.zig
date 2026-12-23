@@ -22,6 +22,9 @@ pub const WM_CLOSE_REQUEST = windows.WM_APP + 1;
 /// Posted to the window to close it because its shell has exited.
 pub const WM_SHELL_EXITED = windows.WM_APP + 2;
 
+/// Posted to the window to ask the user about a clipboard request.
+pub const WM_CONFIRM_CLIPBOARD = windows.WM_APP + 3;
+
 core_app: *CoreApp,
 
 /// The app configuration. The core reads this directly for app-scoped
