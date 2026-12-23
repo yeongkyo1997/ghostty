@@ -11,6 +11,7 @@ const CoreApp = @import("../../App.zig");
 const windows = @import("../../os/main.zig").windows;
 const user32 = windows.exp.user32;
 const Surface = @import("Surface.zig");
+const link = @import("link.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -289,6 +290,13 @@ pub fn performAction(
             .surface => return false,
         },
 
+        // This is also true for a link that is refused, because the core would
+        // open it without checking it otherwise.
+        .open_url => {
+            link.open(value);
+            return true;
+        },
+
         // Unimplemented
         .new_window,
         .new_tab,
@@ -340,7 +348,6 @@ pub fn performAction(
         .undo,
         .redo,
         .check_for_updates,
-        .open_url,
         .show_child_exited,
         .progress_report,
         .show_on_screen_keyboard,
@@ -355,6 +362,18 @@ pub fn performAction(
         .resize_window,
         .set_window_theme,
         => return false,
+    }
+}
+
+test "a refused link doesn't get to the fallback of the core" {
+    // The core opens a link without checking it if this returns false.
+    var app: App = undefined;
+    for ([_]apprt.action.OpenUrl.Kind{ .unknown, .osc8 }) |kind| {
+        try std.testing.expect(try app.performAction(
+            .app,
+            .open_url,
+            .{ .kind = kind, .url = "file:///C:/Windows/System32/calc.exe" },
+        ));
     }
 }
 

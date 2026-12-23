@@ -709,6 +709,8 @@ pub fn add(
                 step.root_module.linkSystemLibrary("dwmapi", .{});
                 step.root_module.linkSystemLibrary("imm32", .{});
                 step.root_module.linkSystemLibrary("comctl32", .{});
+                step.root_module.linkSystemLibrary("ole32", .{});
+                step.root_module.linkSystemLibrary("shell32", .{});
             },
             .gtk => try self.addGtk(step),
         }

@@ -106,6 +106,28 @@ pub const MSG = extern struct {
     time: DWORD,
     pt: POINT,
 };
+pub const SHELLEXECUTEINFOW = extern struct {
+    cbSize: DWORD = @sizeOf(SHELLEXECUTEINFOW),
+    fMask: ULONG = 0,
+    hwnd: ?HWND = null,
+    lpVerb: ?LPCWSTR = null,
+    lpFile: ?LPCWSTR = null,
+    lpParameters: ?LPCWSTR = null,
+    lpDirectory: ?LPCWSTR = null,
+    nShow: c_int = 0,
+    hInstApp: ?HINSTANCE = null,
+    lpIDList: ?*anyopaque = null,
+    lpClass: ?LPCWSTR = null,
+    hkeyClass: ?*anyopaque = null,
+    dwHotKey: DWORD = 0,
+    /// A union with hMonitor
+    hIcon: ?HANDLE = null,
+    hProcess: ?HANDLE = null,
+
+    comptime {
+        if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(SHELLEXECUTEINFOW) == 112);
+    }
+};
 pub const TASKDIALOG_BUTTON = extern struct {
     nButtonID: c_int align(1),
     pszButtonText: LPCWSTR align(1),
@@ -218,6 +240,8 @@ pub const TRUE: windows.BOOL = .fromBool(true);
 pub const CFS_EXCLUDE = 0x0080;
 pub const CFS_POINT = 0x0002;
 pub const CF_UNICODETEXT = 13;
+pub const COINIT_APARTMENTTHREADED = 0x2;
+pub const COINIT_DISABLE_OLE1DDE = 0x4;
 pub const CPS_COMPLETE = 0x0001;
 pub const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 pub const CS_OWNDC = 0x0020;
@@ -273,6 +297,7 @@ pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
 pub const PROC_THREAD_ATTRIBUTE_THREAD = 0x00010000;
 pub const QS_SENDMESSAGE = 0x0040;
 pub const S_OK = 0;
+pub const SEE_MASK_NOASYNC = 0x00000100;
 pub const SIZE_MAXIMIZED = 2;
 pub const SIZE_MINIMIZED = 1;
 pub const SIZE_RESTORED = 0;
@@ -284,6 +309,7 @@ pub const SWP_NOZORDER = 0x0004;
 pub const SW_RESTORE = 9;
 pub const SW_SHOWDEFAULT = 10;
 pub const SW_SHOWMAXIMIZED = 3;
+pub const SW_SHOWNORMAL = 1;
 pub const SYNCHRONIZE = 0x00100000;
 pub const TDF_ALLOW_DIALOG_CANCELLATION = 0x0008;
 pub const TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000;
@@ -735,6 +761,18 @@ pub const exp = struct {
             pnRadioButton: ?*c_int,
             pfVerificationFlagChecked: ?*BOOL,
         ) callconv(.winapi) HRESULT;
+    };
+    pub const ole32 = struct {
+        pub extern "ole32" fn CoInitializeEx(
+            pvReserved: ?LPVOID,
+            dwCoInit: DWORD,
+        ) callconv(.winapi) HRESULT;
+        pub extern "ole32" fn CoUninitialize() callconv(.winapi) void;
+    };
+    pub const shell32 = struct {
+        pub extern "shell32" fn ShellExecuteExW(
+            pExecInfo: *SHELLEXECUTEINFOW,
+        ) callconv(.winapi) BOOL;
     };
     pub const dwmapi = struct {
         pub extern "dwmapi" fn DwmFlush() callconv(.winapi) HRESULT;

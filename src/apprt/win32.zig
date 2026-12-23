@@ -8,9 +8,11 @@ pub const Surface = @import("win32/Surface.zig");
 pub const resourcesDir = internal_os.resourcesDir;
 
 test {
+    _ = App;
     _ = @import("win32/clipboard.zig");
     _ = @import("win32/ime.zig");
     _ = @import("win32/key.zig");
+    _ = @import("win32/link.zig");
     _ = @import("win32/message.zig");
     _ = @import("win32/preview.zig");
 }
