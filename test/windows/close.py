@@ -25,6 +25,7 @@ from keys import user32
 
 WM_CLOSE, WM_KEYDOWN, WM_SYSKEYDOWN = 0x10, 0x100, 0x104
 WM_SYSCOMMAND, SC_CLOSE, SC_MINIMIZE = 0x112, 0xF060, 0xF020
+TDM_CLICK_BUTTON, IDOK = 0x466, 1
 
 # Virtual key, scan code
 F4, O, Q, W = (0x73, 0x3E), (0x4F, 0x18), (0x51, 0x10), (0x57, 0x11)
@@ -136,6 +137,10 @@ class Closer:
     def answer(self, vk):
         """Press a key in the dialog."""
         user32.PostMessageW(user32.GetFocus(), WM_KEYDOWN, vk, 1)
+
+    def accept(self, dialog):
+        """Click the button that isn't Cancel."""
+        user32.PostMessageW(dialog, TDM_CLICK_BUTTON, IDOK, 0)
 
     def dialog_gone(self):
         return keys.wait_for(lambda: not dialogs(self.window), 5)

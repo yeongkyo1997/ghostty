@@ -37,7 +37,7 @@ CF_TEXT, CF_UNICODETEXT = 1, 13
 A, C, H, V = (0x41, 0x1E), (0x43, 0x2E), (0x48, 0x23), (0x56, 0x2F)
 
 WM_KILLFOCUS, WM_DESTROYCLIPBOARD = 0x8, 0x307
-TDM_CLICK_BUTTON, TDM_CLICK_VERIFICATION, IDOK = 0x466, 0x471, 1
+TDM_CLICK_VERIFICATION = 0x471
 WNDPROC = c.WINFUNCTYPE(c.c_ssize_t, w.HWND, w.UINT, c.c_size_t, c.c_ssize_t)
 
 kernel32 = c.WinDLL("kernel32", use_last_error=True)
@@ -236,7 +236,7 @@ class Test:
         if remember:
             user32.PostMessageW(dialog, TDM_CLICK_VERIFICATION, 1, 0)
         if accept:
-            user32.PostMessageW(dialog, TDM_CLICK_BUTTON, IDOK, 0)
+            self.closer.accept(dialog)
         else:
             self.closer.answer(0x0D)
         if not self.closer.dialog_gone():

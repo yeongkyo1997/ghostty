@@ -19,11 +19,8 @@ import time
 
 import close
 import keys
-from close import CTRL_SHIFT
+from close import CTRL_SHIFT, WM_CLOSE
 from keys import user32
-
-WM_CLOSE = 0x10
-TDM_CLICK_BUTTON, IDOK = 0x466, 1
 
 # Virtual key, scan code
 COMMA, H = (0xBC, 0x33), (0x48, 0x23)
@@ -59,7 +56,7 @@ class Test:
         return dialog
 
     def click_reload(self, dialog):
-        user32.PostMessageW(dialog, TDM_CLICK_BUTTON, IDOK, 0)
+        self.closer.accept(dialog)
         return keys.wait_for(lambda: dialog not in close.dialogs(self.window), 5)
 
     def ignored(self, name):
