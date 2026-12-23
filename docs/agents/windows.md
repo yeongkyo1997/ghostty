@@ -1,0 +1,27 @@
+# Building and Testing on Windows
+
+The win32 app runtime isn't the default on Windows, so every command needs
+`-Dapp-runtime=win32`.
+
+| Command | Time | Use |
+| --- | --- | --- |
+| `zig build test -Dapp-runtime=win32 -Dtest-filter=apprt.win32 --summary failures` | 1 min | While working. The filter matches test names, which start with the path of the file |
+| `zig build -Dapp-runtime=win32` | 1 min | Compiles `Surface.zig` and `App.zig` too, which the unit tests may not. Writes `zig-out/bin/ghostty.exe` |
+| `python test/windows/keys.py` | 10 s | After building, for any change to keyboard input |
+| `zig build test -Dapp-runtime=win32 --summary failures > <file> 2>&1` | over 10 min | Once at the end, in the background. The output is over 1 MB, so search the file for `^error: '` |
+| `zig fmt --check --exclude zig-pkg .` | seconds | Before committing. CI checks it |
+
+Without the privilege to create symlinks (Developer Mode turns it on), the full
+suite always fails these two tests:
+
+- `lib.tinyio.windows.test.windows: realPath resolves through symlinks`
+- `lib.tinyio.test.test.deleteFile edge cases`
+
+## Keyboard input
+
+ConPTY doesn't always ask for win32-input-mode, so a key can reach the shell
+through any of the three encodings. Tests in `key.zig` check the bytes of the
+legacy, Kitty, and win32 encodings.
+
+`ToUnicodeEx` combines a pending dead key with the key it is asked about, even
+with the flag that keeps the keyboard state.

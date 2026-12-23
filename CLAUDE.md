@@ -6,6 +6,14 @@
 
 GitHub Issues on the fork `yeongkyo1997/ghostty`, never upstream `ghostty-org/ghostty`. See `docs/agents/issue-tracker.md`.
 
+### Windows builds and tests
+
+Commands, their times, and known failures: `docs/agents/windows.md`. Read before the first build or test on Windows.
+
+### Input stack
+
+Before changing key, dead key, or IME handling, read "Input Stack Testing" in `HACKING.md` for the behavior to keep.
+
 ### Triage labels
 
 Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
