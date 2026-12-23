@@ -52,8 +52,9 @@ pub const Message = struct {
 /// from one message to the next.
 pub const Keyboard = struct {
     /// The first UTF-16 unit that each key typed when it was last pressed, by
-    /// scan code and extended bit.
-    pressed_chars: [0x200]u16 = @splat(0),
+    /// scan code and extended bit. Keys without a scan code are at the end, by
+    /// virtual key code.
+    pressed_chars: [0x300]u16 = @splat(0),
 
     /// The first half of a surrogate pair whose other half comes with the next
     /// press.
@@ -76,7 +77,10 @@ pub const Keyboard = struct {
             .press;
 
         const pressed_char = &self.pressed_chars[
-            @as(usize, @intFromBool(msg.info.extended)) << 8 | msg.info.scan_code
+            if (msg.info.scan_code == 0)
+                0x200 | (msg.vk & 0xFF)
+            else
+                @as(u16, @intFromBool(msg.info.extended)) << 8 | msg.info.scan_code
         ];
 
         // Injected text comes as one press per UTF-16 unit, so put surrogate
@@ -439,6 +443,16 @@ test "keys without a scan code" {
     try expectKey(.print_screen, .{ .vk = 0x2C, .info = .{ .scan_code = 0 }, .mapped_scan_code = 0x54 });
 
     try expectKey(.unidentified, .{ .vk = 0xFF, .info = .{ .scan_code = 0 } });
+}
+
+test "releases without a scan code" {
+    // Both keys are held at the same time.
+    const release: Message.Info = .{ .scan_code = 0, .was_down = true, .up = true };
+    var keyboard: Keyboard = .{};
+    _ = keyboard.event(.{ .vk = 'A', .info = .{ .scan_code = 0 }, .chars = &.{'a'} });
+    _ = keyboard.event(.{ .vk = 'B', .info = .{ .scan_code = 0 }, .chars = &.{'b'} });
+    try std.testing.expectEqual('a', keyboard.event(.{ .vk = 'A', .info = release }).?.win32.unicode_char);
+    try std.testing.expectEqual('b', keyboard.event(.{ .vk = 'B', .info = release }).?.win32.unicode_char);
 }
 
 test "injected text" {

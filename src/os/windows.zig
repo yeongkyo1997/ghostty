@@ -95,13 +95,13 @@ pub const MSG = extern struct {
     pt: POINT,
 };
 pub const MONITORINFO = extern struct {
-    cbSize: DWORD = @sizeOf(MONITORINFO),
+    cbSize: DWORD,
     rcMonitor: RECT,
     rcWork: RECT,
     dwFlags: DWORD,
 };
 pub const WINDOWPLACEMENT = extern struct {
-    length: UINT = @sizeOf(WINDOWPLACEMENT),
+    length: UINT,
     flags: UINT,
     showCmd: UINT,
     ptMinPosition: POINT,
@@ -222,6 +222,7 @@ pub const SWP_NOOWNERZORDER = 0x0200;
 pub const SWP_NOSIZE = 0x0001;
 pub const SWP_NOZORDER = 0x0004;
 pub const SW_SHOWDEFAULT = 10;
+pub const SW_SHOWMAXIMIZED = 3;
 pub const SYNCHRONIZE = 0x00100000;
 /// ToUnicodeEx wFlags: don't change the state of the keyboard, such as a
 /// pending dead key.
@@ -529,6 +530,7 @@ pub const exp = struct {
             dwMilliseconds: DWORD,
             dwWakeMask: DWORD,
         ) callconv(.winapi) DWORD;
+        pub extern "user32" fn GetWindowRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn GetClientRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn ValidateRect(hWnd: HWND, lpRect: ?*const RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;

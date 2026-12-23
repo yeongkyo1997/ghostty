@@ -32,7 +32,13 @@ keyboard: key.Keyboard = .{},
 
 /// Where the window goes when it leaves fullscreen, or null if it isn't
 /// fullscreen.
-windowed_placement: ?windows.WINDOWPLACEMENT = null,
+windowed: ?struct {
+    placement: windows.WINDOWPLACEMENT,
+
+    /// The placement of a window that is snapped to a side of the screen only
+    /// has where it was before that.
+    rect: windows.RECT,
+} = null,
 
 core_surface: CoreSurface,
 
@@ -368,30 +374,39 @@ pub fn toggleFullscreen(self: *Self) !void {
     const hwnd = self.hwnd;
     const style = user32.GetWindowLongPtrW(hwnd, windows.GWL_STYLE);
 
-    if (self.windowed_placement) |placement| {
-        self.windowed_placement = null;
+    if (self.windowed) |windowed| {
+        self.windowed = null;
         _ = user32.SetWindowLongPtrW(
             hwnd,
             windows.GWL_STYLE,
             style | windows.WS_OVERLAPPEDWINDOW,
         );
-        if (!user32.SetWindowPlacement(hwnd, &placement).toBool() or
-            !user32.SetWindowPos(
-                hwnd,
-                null,
-                0,
-                0,
-                0,
-                0,
-                windows.SWP_NOMOVE | windows.SWP_NOSIZE | windows.SWP_NOZORDER |
-                    windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED,
-            ).toBool()) return windows.unexpectedError(windows.GetLastError());
+        if (!user32.SetWindowPlacement(hwnd, &windowed.placement).toBool())
+            return windows.unexpectedError(windows.GetLastError());
+
+        const flags: windows.UINT = windows.SWP_NOZORDER |
+            windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED;
+        const maximized = windowed.placement.showCmd == windows.SW_SHOWMAXIMIZED;
+        const rect = windowed.rect;
+        if (!user32.SetWindowPos(
+            hwnd,
+            null,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            if (maximized) flags | windows.SWP_NOMOVE | windows.SWP_NOSIZE else flags,
+        ).toBool()) return windows.unexpectedError(windows.GetLastError());
         return;
     }
 
     var placement: windows.WINDOWPLACEMENT = undefined;
     placement.length = @sizeOf(windows.WINDOWPLACEMENT);
     if (!user32.GetWindowPlacement(hwnd, &placement).toBool())
+        return windows.unexpectedError(windows.GetLastError());
+
+    var windowed_rect: windows.RECT = undefined;
+    if (!user32.GetWindowRect(hwnd, &windowed_rect).toBool())
         return windows.unexpectedError(windows.GetLastError());
 
     var monitor: windows.MONITORINFO = undefined;
@@ -402,7 +417,7 @@ pub fn toggleFullscreen(self: *Self) !void {
         &monitor,
     ).toBool()) return windows.unexpectedError(windows.GetLastError());
 
-    self.windowed_placement = placement;
+    self.windowed = .{ .placement = placement, .rect = windowed_rect };
     _ = user32.SetWindowLongPtrW(
         hwnd,
         windows.GWL_STYLE,
