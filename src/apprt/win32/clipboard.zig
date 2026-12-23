@@ -12,6 +12,8 @@ const message = @import("message.zig");
 
 const log = std.log.scoped(.win32);
 
+const L = std.unicode.utf8ToUtf16LeStringLiteral;
+
 /// Whether there is text to read. This works even while another program has
 /// the clipboard open.
 pub fn hasText() bool {
@@ -44,64 +46,98 @@ pub fn readText(alloc: Allocator, hwnd: windows.HWND) Allocator.Error!?[]u8 {
 
 /// Replace what is on the clipboard. If all of the contents are empty, this
 /// only clears it.
-pub fn write(alloc: Allocator, hwnd: windows.HWND, contents: Contents) !void {
+pub fn write(alloc: Allocator, contents: Contents) !void {
     // All of the data is ready before the clipboard is opened, so that other
     // programs don't have to wait and a failure keeps the old contents.
-    var html: ?windows.HANDLE = null;
-    defer if (html) |handle| {
-        _ = kernel32.GlobalFree(handle);
-    };
-    if (contents.html) |data| if (data.len > 0) {
-        const encoded = try encodeHtml(alloc, data);
+    var data: Data = .{};
+    defer data.deinit();
+    if (contents.html) |html| if (html.len > 0) {
+        data.html_format = user32.RegisterClipboardFormatW(L("HTML Format"));
+        if (data.html_format == 0) return windows.unexpectedError(windows.GetLastError());
+
+        const encoded = try encodeHtml(alloc, html);
         defer alloc.free(encoded);
-        html = try globalDupe(std.mem.sliceAsBytes(encoded[0 .. encoded.len + 1]));
+        data.html = try globalDupeZ(u8, encoded);
     };
-
-    var text: ?windows.HANDLE = null;
-    defer if (text) |handle| {
-        _ = kernel32.GlobalFree(handle);
-    };
-    if (contents.text) |data| if (data.len > 0) {
-        const encoded = try encodeText(alloc, data);
+    if (contents.text) |text| if (text.len > 0) {
+        const encoded = try encodeText(alloc, text);
         defer alloc.free(encoded);
-        text = try globalDupe(std.mem.sliceAsBytes(encoded[0 .. encoded.len + 1]));
+        data.text = try globalDupeZ(u16, encoded);
     };
 
-    const html_format = if (html != null) format: {
-        const format = user32.RegisterClipboardFormatW(
-            std.unicode.utf8ToUtf16LeStringLiteral("HTML Format"),
-        );
-        if (format == 0) return windows.unexpectedError(windows.GetLastError());
-        break :format format;
-    } else 0;
-
-    if (!open(hwnd)) return error.ClipboardLocked;
-    defer _ = user32.CloseClipboard();
-    if (!user32.EmptyClipboard().toBool())
-        return windows.unexpectedError(windows.GetLastError());
-
-    // Programs that take the first format they know expect the one that says
-    // the most to come first.
-    try setData(html_format, &html);
-    try setData(windows.CF_UNICODETEXT, &text);
+    // Emptying the clipboard waits for the window that owned it, and Windows
+    // calls our window procedure for messages that are sent to us meanwhile.
+    // That would deadlock, because the core is locked while it copies. A
+    // thread without the window doesn't have that problem.
+    var result: anyerror!void = {};
+    const thread = try std.Thread.spawn(.{}, Data.replaceThread, .{ &data, &result });
+    thread.join();
+    return result;
 }
 
-/// Put data on the open clipboard, which then owns it.
-fn setData(format: windows.UINT, data: *?windows.HANDLE) !void {
-    const handle = data.* orelse return;
-    if (user32.SetClipboardData(format, handle) == null)
-        return windows.unexpectedError(windows.GetLastError());
-    data.* = null;
-}
+/// What goes on the clipboard, in memory that the clipboard can take.
+const Data = struct {
+    html_format: windows.UINT = 0,
+    html: ?windows.HANDLE = null,
+    text: ?windows.HANDLE = null,
 
-/// Copy data to the kind of memory that the clipboard takes.
-fn globalDupe(data: []const u8) Allocator.Error!windows.HANDLE {
-    const handle = kernel32.GlobalAlloc(windows.GMEM_MOVEABLE, data.len) orelse
+    fn deinit(self: *Data) void {
+        if (self.html) |handle| _ = kernel32.GlobalFree(handle);
+        if (self.text) |handle| _ = kernel32.GlobalFree(handle);
+    }
+
+    fn replaceThread(self: *Data, result: *anyerror!void) void {
+        result.* = self.replace();
+    }
+
+    fn replace(self: *Data) !void {
+        // The clipboard needs an owner to take data. It can't be the window of
+        // the surface, because the next write would wait for that.
+        const owner = user32.CreateWindowExW(
+            0,
+            L("STATIC"),
+            L(""),
+            0,
+            0,
+            0,
+            0,
+            0,
+            windows.HWND_MESSAGE,
+            null,
+            null,
+            null,
+        ) orelse return windows.unexpectedError(windows.GetLastError());
+        defer _ = user32.DestroyWindow(owner);
+
+        if (!open(owner)) return error.ClipboardLocked;
+        defer _ = user32.CloseClipboard();
+        if (!user32.EmptyClipboard().toBool())
+            return windows.unexpectedError(windows.GetLastError());
+
+        // Programs that take the first format they know expect the one that
+        // says the most to come first.
+        try set(self.html_format, &self.html);
+        try set(windows.CF_UNICODETEXT, &self.text);
+    }
+
+    /// Put data on the open clipboard, which then owns it.
+    fn set(format: windows.UINT, data: *?windows.HANDLE) !void {
+        const handle = data.* orelse return;
+        if (user32.SetClipboardData(format, handle) == null)
+            return windows.unexpectedError(windows.GetLastError());
+        data.* = null;
+    }
+};
+
+/// Copy a string and its NUL to the kind of memory that the clipboard takes.
+fn globalDupeZ(comptime T: type, string: [:0]const T) Allocator.Error!windows.HANDLE {
+    const bytes = std.mem.sliceAsBytes(string[0 .. string.len + 1]);
+    const handle = kernel32.GlobalAlloc(windows.GMEM_MOVEABLE, bytes.len) orelse
         return error.OutOfMemory;
     errdefer _ = kernel32.GlobalFree(handle);
     const ptr = kernel32.GlobalLock(handle) orelse return error.OutOfMemory;
     defer _ = kernel32.GlobalUnlock(handle);
-    @memcpy(@as([*]u8, @ptrCast(ptr)), data);
+    @memcpy(@as([*]u8, @ptrCast(ptr)), bytes);
     return handle;
 }
 
@@ -190,7 +226,6 @@ fn encodeText(alloc: Allocator, text: []const u8) Allocator.Error![:0]u16 {
 
 test encodeText {
     const testing = std.testing;
-    const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
     const cases = .{
         .{ "", L("") },
@@ -218,7 +253,6 @@ fn decodeText(alloc: Allocator, text: []const u16) Allocator.Error![]u8 {
 
 test decodeText {
     const testing = std.testing;
-    const L = std.unicode.utf8ToUtf16LeStringLiteral;
 
     const cases = .{
         .{ L(""), "" },

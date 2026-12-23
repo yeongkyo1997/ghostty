@@ -26,13 +26,16 @@ from ctypes import wintypes as w
 
 import close
 import keys
+from close import CTRL_SHIFT
 from keys import user32
 
 CF_TEXT, CF_UNICODETEXT = 1, 13
 
 # Virtual key, scan code
 A, C, H, V = (0x41, 0x1E), (0x43, 0x2E), (0x48, 0x23), (0x56, 0x2F)
-CTRL_SHIFT = (0x11, 0xA2, 0x10, 0xA0)
+
+WM_KILLFOCUS, WM_DESTROYCLIPBOARD = 0x8, 0x307
+WNDPROC = c.WINFUNCTYPE(c.c_ssize_t, w.HWND, w.UINT, c.c_size_t, c.c_ssize_t)
 
 kernel32 = c.WinDLL("kernel32", use_last_error=True)
 for library, name, restype, argtypes in [
@@ -44,6 +47,12 @@ for library, name, restype, argtypes in [
     (user32, "GetClipboardData", w.HANDLE, [w.UINT]),
     (user32, "SetClipboardData", w.HANDLE, [w.UINT, w.HANDLE]),
     (user32, "RegisterClipboardFormatW", w.UINT, [w.LPCWSTR]),
+    (user32, "CreateWindowExW", w.HWND, [w.DWORD, w.LPCWSTR, w.LPCWSTR, w.DWORD]
+     + [c.c_int] * 4 + [w.HWND, w.HANDLE, w.HANDLE, c.c_void_p]),
+    (user32, "SetWindowLongPtrW", c.c_void_p, [w.HWND, c.c_int, WNDPROC]),
+    (user32, "DefWindowProcW", c.c_ssize_t, [w.HWND, w.UINT, c.c_size_t, c.c_ssize_t]),
+    (user32, "SendMessageTimeoutW", c.c_ssize_t,
+     [w.HWND, w.UINT, c.c_size_t, c.c_ssize_t, w.UINT, w.UINT, c.c_void_p]),
 ]:
     function = getattr(library, name)
     function.restype, function.argtypes = restype, argtypes
@@ -126,6 +135,43 @@ def get_html():
     offsets = {name: int(value) for name, value in
                re.findall(rb"(\w+):(\d+)\r\n", data[:data.index(b"<")])}
     return data[offsets[b"StartFragment"]:offsets[b"EndFragment"]].decode()
+
+
+@contextmanager
+def slow_owner():
+    """Own the clipboard with a window that takes a while to let go of it.
+    Yields an event that is set when that starts."""
+    ready, asked, done = (threading.Event() for _ in range(3))
+
+    @WNDPROC
+    def procedure(hwnd, message, wparam, lparam):
+        if message == WM_DESTROYCLIPBOARD:
+            asked.set()
+            time.sleep(1)
+        return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+    def run():
+        hwnd = user32.CreateWindowExW(0, "STATIC", "", 0, 0, 0, 0, 0, None, None, None, None)
+        user32.SetWindowLongPtrW(hwnd, -4, procedure)
+        user32.OpenClipboard(hwnd)
+        user32.EmptyClipboard()
+        user32.CloseClipboard()
+        ready.set()
+        message = w.MSG()
+        while not done.is_set():
+            while user32.PeekMessageW(c.byref(message), None, 0, 0, 1):
+                user32.DispatchMessageW(c.byref(message))
+            time.sleep(0.01)
+        user32.DestroyWindow(w.HWND(hwnd))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    ready.wait()
+    try:
+        yield asked
+    finally:
+        done.set()
+        thread.join()
 
 
 def b64(data):
@@ -211,6 +257,19 @@ def allowed(test):
     test.checks.report("copy as HTML too", html.startswith("<div") and html.endswith("</div>")
                        and "bold" in html, f": got {html!r}")
     test.checks.report("Windows adds other text formats", get(CF_TEXT))
+    # The core is locked while it copies, so the window must not handle a
+    # message that needs the core in the meantime.
+    with slow_owner() as asked:
+        test.closer.press(A, CTRL_SHIFT)
+        test.closer.press(C, CTRL_SHIFT)
+        waited = asked.wait(2)
+        answered = user32.SendMessageTimeoutW(
+            test.window.hwnd, WM_KILLFOCUS, 0, 0, 0, 3000, None)
+        test.checks.report("copy while another window lets go of the clipboard",
+                           waited and answered)
+        if not answered:
+            raise RuntimeError("the window hangs")
+    test.on_clipboard("the copy waited", "한글 1\r\nline 2")
     test.closer.press(A, CTRL_SHIFT)
     test.closer.press(H, CTRL_SHIFT)
     test.equal("copy only HTML", (get_text(), get_html() is not None), (None, True))

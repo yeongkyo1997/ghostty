@@ -204,6 +204,7 @@ pub const PIXELFORMATDESCRIPTOR = extern struct {
 pub const RESOURCE = *align(1) const anyopaque;
 
 // Well-known constant values
+pub const HWND_MESSAGE: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
 pub const IDC_ARROW: RESOURCE = @ptrFromInt(32512);
 pub const IDCANCEL = 2;
 pub const IDOK = 1;

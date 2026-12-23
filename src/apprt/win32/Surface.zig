@@ -848,7 +848,6 @@ pub fn setClipboard(
 
     try clipboard.write(
         self.app.core_app.alloc,
-        self.hwnd,
         clipboard.Contents.init(contents) orelse return error.UnsupportedMime,
     );
 }
