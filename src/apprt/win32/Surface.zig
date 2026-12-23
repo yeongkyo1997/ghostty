@@ -8,9 +8,11 @@ const renderer = @import("../../renderer.zig");
 const windows = @import("../../os/main.zig").windows;
 const user32 = windows.exp.user32;
 const input = @import("../../input.zig");
+const terminal = @import("../../terminal/main.zig");
 const CoreSurface = @import("../../Surface.zig");
 const App = @import("App.zig");
 const Dialog = @import("Dialog.zig");
+const clipboard = @import("clipboard.zig");
 const ime = @import("ime.zig");
 const key = @import("key.zig");
 const message = @import("message.zig");
@@ -770,11 +772,64 @@ pub fn clipboardRequest(
     clipboard_type: apprt.Clipboard,
     state: apprt.ClipboardRequest,
 ) !apprt.ClipboardReadResult {
-    // TODO(win32): read the standard clipboard.
-    _ = self;
-    _ = clipboard_type;
-    _ = state;
-    return .unsupported;
+    if (!self.supportsClipboard(clipboard_type)) return .unsupported;
+
+    const read_text, const list = switch (state) {
+        .paste, .osc_52_read => .{ true, false },
+
+        // This must not read any data.
+        .list => .{ false, true },
+
+        .kitty_read => |kitty| .{
+            for (kitty.mimes) |mime| {
+                if (terminal.clipboard.isTextMime(mime)) break true;
+            } else false,
+            kitty.list,
+        },
+
+        // This has its own contents, or none to clear the clipboard.
+        .kitty_write => |kitty| {
+            if (kitty.contents.len > 0 and clipboard.Contents.init(kitty.contents) == null)
+                return .unsupported;
+            self.completeClipboardRequest(state, .{});
+            return .started;
+        },
+
+        // The core calls setClipboard for these.
+        .osc_52_write => unreachable,
+    };
+
+    const alloc = self.app.core_app.alloc;
+    const text: ?[]const u8 = if (read_text)
+        try clipboard.readText(alloc, self.hwnd)
+    else
+        null;
+    defer if (text) |data| alloc.free(data);
+    if (text == null and !list) return .unavailable;
+
+    const has_text = if (read_text) text != null else clipboard.hasText();
+    self.completeClipboardRequest(state, .{
+        .contents = if (text) |data| &.{.{ .mime = "text/plain", .data = data }} else &.{},
+        .available = if (has_text) &.{"text/plain"} else &.{},
+    });
+    return .started;
+}
+
+/// Give the core what it asked for. This consumes the request, even if it
+/// fails.
+fn completeClipboardRequest(
+    self: *Self,
+    state: apprt.ClipboardRequest,
+    complete: CoreSurface.CompleteClipboard,
+) void {
+    self.core_surface.completeClipboardRequest(state, complete) catch |err| switch (err) {
+        // TODO(win32): ask the user.
+        error.UnsafePaste, error.UnauthorizedPaste => {
+            log.info("denying a clipboard request that needs confirmation err={}", .{err});
+            self.core_surface.denyClipboardRequest(state);
+        },
+        else => log.err("error completing clipboard request err={}", .{err}),
+    };
 }
 
 pub fn setClipboard(
@@ -783,12 +838,19 @@ pub fn setClipboard(
     contents: []const apprt.ClipboardContent,
     confirm: bool,
 ) !void {
-    // TODO(win32): write the standard clipboard.
-    _ = self;
-    _ = clipboard_type;
-    _ = contents;
-    _ = confirm;
-    return error.NotImplemented;
+    if (!self.supportsClipboard(clipboard_type)) return;
+
+    // TODO(win32): ask the user.
+    if (confirm) {
+        log.info("denying a clipboard write that needs confirmation", .{});
+        return;
+    }
+
+    try clipboard.write(
+        self.app.core_app.alloc,
+        self.hwnd,
+        clipboard.Contents.init(contents) orelse return error.UnsupportedMime,
+    );
 }
 
 pub fn defaultTermioEnv(self: *Self) !std.process.Environ.Map {

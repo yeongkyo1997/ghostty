@@ -46,6 +46,12 @@ Closes a real Ghostty window in every way there is, with and without the
 dialog that asks first. The top of the file says how to run it and what it
 can't check.
 
+## clipboard.py
+
+Copies and pastes in a real Ghostty window with keys, OSC 52, and OSC 5522, on
+a clipboard of its own. The top of the file says how to run it and what it
+can't check.
+
 ## ime.py
 
 Types Hangul with the Microsoft Korean IME in a real Ghostty window. This takes

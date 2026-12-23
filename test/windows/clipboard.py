@@ -1,0 +1,322 @@
+"""Copies and pastes in a real Ghostty window on Windows.
+
+    zig build -Dapp-runtime=win32
+    python test/windows/clipboard.py [ghostty.exe]
+
+Checks what gets on the clipboard and what the shell gets from it, with keys,
+OSC 52, and OSC 5522. Only the standard library is needed. Exits with 1 if a
+check failed.
+
+This runs in a window station of its own, which has its own clipboard. The
+clipboard of the user stays as it is. That a program such as Word understands
+the HTML has to be checked by hand. Reading with OSC 52 isn't checked, because
+ConPTY doesn't pass the request on to the terminal.
+"""
+
+import argparse
+import base64
+import ctypes as c
+import os
+import re
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from ctypes import wintypes as w
+
+import close
+import keys
+from keys import user32
+
+CF_TEXT, CF_UNICODETEXT = 1, 13
+
+# Virtual key, scan code
+A, C, H, V = (0x41, 0x1E), (0x43, 0x2E), (0x48, 0x23), (0x56, 0x2F)
+CTRL_SHIFT = (0x11, 0xA2, 0x10, 0xA0)
+
+kernel32 = c.WinDLL("kernel32", use_last_error=True)
+for library, name, restype, argtypes in [
+    (kernel32, "GlobalAlloc", w.HANDLE, [w.UINT, c.c_size_t]),
+    (kernel32, "GlobalLock", c.c_void_p, [w.HANDLE]),
+    (kernel32, "GlobalUnlock", w.BOOL, [w.HANDLE]),
+    (kernel32, "GlobalSize", c.c_size_t, [w.HANDLE]),
+    (user32, "OpenClipboard", w.BOOL, [w.HWND]),
+    (user32, "GetClipboardData", w.HANDLE, [w.UINT]),
+    (user32, "SetClipboardData", w.HANDLE, [w.UINT, w.HANDLE]),
+    (user32, "RegisterClipboardFormatW", w.UINT, [w.LPCWSTR]),
+]:
+    function = getattr(library, name)
+    function.restype, function.argtypes = restype, argtypes
+
+CF_HTML = user32.RegisterClipboardFormatW("HTML Format")
+
+
+def shell(path):
+    """Runs in the terminal: write the input to a file, and print what is in
+    another file each time that it appears."""
+    kernel32.GetStdHandle.restype = w.HANDLE
+    kernel32.SetConsoleMode.argtypes = [w.HANDLE, w.DWORD]
+    kernel32.ReadConsoleW.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.c_void_p, c.c_void_p]
+    kernel32.SetConsoleOutputCP(65001)
+    stdin = kernel32.GetStdHandle(-10)
+    kernel32.SetConsoleMode(stdin, 0x200)  # ENABLE_VIRTUAL_TERMINAL_INPUT
+    kernel32.SetConsoleMode(kernel32.GetStdHandle(-11), 0x5)
+
+    def read():
+        with open(path, "ab", buffering=0) as f:
+            buf, count = c.create_unicode_buffer(4096), w.DWORD()
+            while kernel32.ReadConsoleW(stdin, buf, 4096, c.byref(count), None):
+                f.write(bytes(buf)[: count.value * 2])
+
+    threading.Thread(target=read, daemon=True).start()
+    while True:
+        if os.path.exists(path + ".print"):
+            with open(path + ".print", "rb") as f:
+                data = f.read()
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+            os.remove(path + ".print")
+        time.sleep(0.02)
+
+
+@contextmanager
+def clipboard():
+    if not keys.wait_for(lambda: user32.OpenClipboard(None), 5):
+        raise c.WinError(c.get_last_error())
+    try:
+        yield
+    finally:
+        user32.CloseClipboard()
+
+
+def put(text):
+    """Text is a string, or None to clear the clipboard."""
+    with clipboard():
+        user32.EmptyClipboard()
+        if text is None:
+            return
+        data = (text + "\0").encode("utf-16-le", "surrogatepass")
+        handle = kernel32.GlobalAlloc(2, len(data))
+        c.memmove(kernel32.GlobalLock(handle), data, len(data))
+        kernel32.GlobalUnlock(handle)
+        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+            raise c.WinError(c.get_last_error())
+
+
+def get(format):
+    with clipboard():
+        handle = user32.GetClipboardData(format)
+        if not handle:
+            return None
+        data = c.string_at(kernel32.GlobalLock(handle), kernel32.GlobalSize(handle))
+        kernel32.GlobalUnlock(handle)
+        return data
+
+
+def get_text():
+    data = get(CF_UNICODETEXT)
+    return data and data.decode("utf-16-le", "surrogatepass").split("\0")[0]
+
+
+def get_html():
+    """The fragment, found like a program that pastes would."""
+    data = get(CF_HTML)
+    if data is None:
+        return None
+    offsets = {name: int(value) for name, value in
+               re.findall(rb"(\w+):(\d+)\r\n", data[:data.index(b"<")])}
+    return data[offsets[b"StartFragment"]:offsets[b"EndFragment"]].decode()
+
+
+def b64(data):
+    return base64.b64encode(data.encode() if isinstance(data, str) else data).decode()
+
+
+def osc52(kind, data):
+    return f"\x1b]52;{kind};{data}\x1b\\"
+
+
+def osc5522(metadata, payload=None):
+    return f"\x1b]5522;{metadata}" + (f";{payload}" if payload else "") + "\x1b\\"
+
+
+def kitty_write(contents, metadata=""):
+    return (osc5522("type=write" + metadata)
+            + "".join(osc5522(f"type=wdata:mime={b64(mime)}", b64(data))
+                      for mime, data in contents)
+            + osc5522("type=wdata"))
+
+
+TEXT, LIST = b64("text/plain"), b64(".")
+OK, DONE = osc5522("type=read:status=OK"), osc5522("type=read:status=DONE")
+
+
+class Test:
+    def __init__(self, window, checks):
+        self.window, self.checks = window, checks
+        self.closer = close.Closer(window)
+        window.typed()
+
+    def print(self, text, wait=True):
+        path = self.window.output + ".print"
+        with open(path + ".new", "wb") as f:
+            f.write(text.encode() if isinstance(text, str) else text)
+        os.replace(path + ".new", path)
+        if not wait:
+            return
+        if not keys.wait_for(lambda: not os.path.exists(path), 5):
+            raise RuntimeError("the shell doesn't print")
+        time.sleep(0.2)
+
+    def paste(self):
+        self.closer.press(V, CTRL_SHIFT)
+
+    def equal(self, name, actual, expected):
+        self.checks.report(name, actual == expected,
+                           f": expected {expected!r}, got {actual!r}")
+
+    def typed(self, name, expected):
+        self.equal(name, self.window.typed(), expected)
+
+    def on_clipboard(self, name, expected):
+        keys.wait_for(lambda: get_text() == expected, 1)
+        self.equal(name, get_text(), expected)
+
+
+def open_window(exe, *options):
+    return keys.open_window(exe, options, (os.path.abspath(__file__), "--shell"))
+
+
+def allowed(test):
+    """Nothing needs to be confirmed in this window."""
+    put("한글 👻")
+    test.paste()
+    test.typed("paste", "한글 👻")
+    put("a\r\nb\r\n\r\nc")
+    test.paste()
+    test.typed("paste lines with one Enter each", "a\rb\r\rc")
+    test.print("\x1b[?2004h")
+    test.paste()
+    test.typed("paste lines in brackets", "\x1b[200~a\nb\n\nc\x1b[201~")
+    test.print("\x1b[?2004l")
+    put("a\ud800b")
+    test.paste()
+    test.typed("paste an unpaired surrogate", "a\ufffdb")
+
+    test.print("\x1b[2J\x1b[H\x1b[1m한글\x1b[0m 1\r\nline 2")
+    test.closer.press(A, CTRL_SHIFT)
+    test.closer.press(C, CTRL_SHIFT)
+    test.on_clipboard("copy lines", "한글 1\r\nline 2")
+    html = get_html() or ""
+    test.checks.report("copy as HTML too", html.startswith("<div") and html.endswith("</div>")
+                       and "bold" in html, f": got {html!r}")
+    test.checks.report("Windows adds other text formats", get(CF_TEXT))
+    test.closer.press(A, CTRL_SHIFT)
+    test.closer.press(H, CTRL_SHIFT)
+    test.equal("copy only HTML", (get_text(), get_html() is not None), (None, True))
+    test.window.typed()
+
+    test.print(osc52("c", b64("한글\nb\r\nc")))
+    test.on_clipboard("OSC 52 write", "한글\r\nb\r\nc")
+    test.print(osc52("p", b64("primary")) + osc52("s", b64("selection")))
+    test.on_clipboard("OSC 52 write elsewhere is ignored", "한글\r\nb\r\nc")
+    test.print(osc52("c", b64(b"a\xffb")))
+    test.on_clipboard("OSC 52 write of invalid UTF-8", "a\ufffdb")
+
+    test.print(kitty_write([("text/plain", "한글\nb"), ("text/html", "<b>한글</b>"),
+                            ("image/png", b"\x89PNG")]))
+    test.typed("OSC 5522 write", osc5522("type=write:status=DONE"))
+    test.on_clipboard("OSC 5522 writes text", "한글\r\nb")
+    test.equal("OSC 5522 writes HTML", get_html(), "<b>한글</b>")
+    test.print(osc5522("type=read", LIST))
+    listing = test.window.typed()
+    match = re.search(f"mime={LIST};([^\x1b]*)", listing)
+    test.equal("OSC 5522 list", match and base64.b64decode(match[1]).split(), [b"text/plain"])
+    test.print(osc5522("type=read", b64("text/plain image/png")))
+    test.typed("OSC 5522 read", OK + osc5522(
+        f"type=read:status=DATA:mime={TEXT}", b64("한글\nb")) + DONE)
+    test.print(kitty_write([("image/png", b"\x89PNG")]))
+    test.typed("OSC 5522 write of an image", osc5522("type=write:status=ENOSYS"))
+    test.on_clipboard("OSC 5522 write of an image changes nothing", "한글\r\nb")
+    test.print(kitty_write([("text/plain", "a")], ":loc=primary"))
+    test.typed("OSC 5522 write elsewhere", osc5522("type=write:status=ENOSYS"))
+    test.print(osc5522("type=read:loc=primary", TEXT))
+    test.typed("OSC 5522 read elsewhere", osc5522("type=read:status=ENOSYS"))
+    test.print(kitty_write([]))
+    test.typed("OSC 5522 clear", osc5522("type=write:status=DONE"))
+    test.equal("OSC 5522 clears everything", (get_text(), get_html()), (None, None))
+    test.print(osc5522("type=read", TEXT))
+    test.typed("OSC 5522 read of nothing", OK + DONE)
+
+    put("locked")
+    with clipboard():
+        test.paste()
+        # The key isn't bound if there is nothing to paste.
+        typed = test.window.typed()
+        test.checks.report("paste from a locked clipboard", "locked" not in typed,
+                           f": got {typed!r}")
+        test.print(kitty_write([("text/plain", "a")]))
+        test.typed("write to a locked clipboard", osc5522("type=write:status=EIO"))
+    test.on_clipboard("a failed write changes nothing", "locked")
+    with clipboard():
+        test.print(kitty_write([("text/plain", "waited")]), wait=False)
+        time.sleep(0.1)
+    test.typed("write to a clipboard that is locked for a moment",
+               osc5522("type=write:status=DONE"))
+    test.on_clipboard("the write waited", "waited")
+
+
+def asks(test):
+    """The defaults, where some of it needs to be confirmed."""
+    put("a\r\nb")
+    test.paste()
+    test.typed("an unsafe paste is denied", "")
+    test.print(osc5522("type=read", TEXT))
+    test.typed("OSC 5522 read is denied", osc5522("type=read:status=EPERM"))
+
+    test.print("\x1b[?5522h")
+    test.paste()
+    event = test.window.typed()
+    password = re.search(r"pw=([^:;\x1b]+)", event)
+    test.checks.report("a paste event", password and TEXT not in event.split(LIST)[0],
+                       f": got {event!r}")
+    if password:
+        test.print(osc5522(f"type=read:pw={password[1]}:name={b64('Paste event')}", TEXT))
+        test.typed("the program pastes after the event", OK + osc5522(
+            f"type=read:status=DATA:mime={TEXT}", b64("a\nb")) + DONE)
+
+
+def asks_to_write(test):
+    put("old")
+    test.print(osc52("c", b64("new")))
+    test.on_clipboard("OSC 52 write is denied", "old")
+    test.print(kitty_write([("text/plain", "new")]))
+    test.typed("OSC 5522 write is denied", osc5522("type=write:status=EPERM"))
+    test.on_clipboard("a denied write changes nothing", "old")
+
+
+def main(exe):
+    checks = keys.Checks(None, False)
+    for run, *options in [
+        (allowed, "--clipboard-read=allow", "--clipboard-paste-protection=false",
+         "--keybind=ctrl+shift+h=copy_to_clipboard:html"),
+        (asks,),
+        (asks_to_write, "--clipboard-write=ask"),
+    ]:
+        with open_window(exe, *options) as window:
+            run(Test(window, checks))
+    print(f"{checks.failed} failed" if checks.failed else "all passed")
+    return 1 if checks.failed else 0
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--shell"]:
+        sys.exit(shell(sys.argv[2]))
+    if sys.argv[1:2] == ["--run"]:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.exit(main(sys.argv[2]))
+
+    parser = argparse.ArgumentParser(description="Copies and pastes in a real Ghostty window.")
+    parser.add_argument("exe", nargs="?", default="zig-out/bin/ghostty.exe")
+    options = parser.parse_args()
+    sys.exit(keys.on_own_desktop(__file__, os.path.abspath(options.exe), own_clipboard=True))

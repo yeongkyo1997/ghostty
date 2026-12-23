@@ -216,6 +216,7 @@ pub const TRUE: windows.BOOL = .fromBool(true);
 // Bit-field and enum constant values
 pub const CFS_EXCLUDE = 0x0080;
 pub const CFS_POINT = 0x0002;
+pub const CF_UNICODETEXT = 13;
 pub const CPS_COMPLETE = 0x0001;
 pub const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 pub const CS_OWNDC = 0x0020;
@@ -242,6 +243,7 @@ pub const GCS_COMPSTR = 0x0008;
 pub const GCS_RESULTSTR = 0x0800;
 pub const GENERIC_READ = 0x80000000;
 pub const GENERIC_WRITE = 0x40000000;
+pub const GMEM_MOVEABLE = 0x0002;
 pub const GWLP_USERDATA = -21;
 pub const GWL_STYLE = -16;
 pub const HANDLE_FLAG_INHERIT = 0x00000001;
@@ -540,6 +542,11 @@ pub const exp = struct {
         pub extern "kernel32" fn GetModuleHandleW(
             lpModuleName: ?LPCWSTR,
         ) callconv(.winapi) ?HINSTANCE;
+        pub extern "kernel32" fn GlobalAlloc(uFlags: UINT, dwBytes: SIZE_T) callconv(.winapi) ?HANDLE;
+        pub extern "kernel32" fn GlobalFree(hMem: HANDLE) callconv(.winapi) ?HANDLE;
+        pub extern "kernel32" fn GlobalLock(hMem: HANDLE) callconv(.winapi) ?LPVOID;
+        pub extern "kernel32" fn GlobalUnlock(hMem: HANDLE) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn GlobalSize(hMem: HANDLE) callconv(.winapi) SIZE_T;
     };
     pub const user32 = struct {
         pub extern "user32" fn RegisterClassExW(
@@ -659,6 +666,13 @@ pub const exp = struct {
             hMonitor: HMONITOR,
             lpmi: *MONITORINFO,
         ) callconv(.winapi) BOOL;
+        pub extern "user32" fn OpenClipboard(hWndNewOwner: ?HWND) callconv(.winapi) BOOL;
+        pub extern "user32" fn CloseClipboard() callconv(.winapi) BOOL;
+        pub extern "user32" fn EmptyClipboard() callconv(.winapi) BOOL;
+        pub extern "user32" fn IsClipboardFormatAvailable(format: UINT) callconv(.winapi) BOOL;
+        pub extern "user32" fn GetClipboardData(uFormat: UINT) callconv(.winapi) ?HANDLE;
+        pub extern "user32" fn SetClipboardData(uFormat: UINT, hMem: ?HANDLE) callconv(.winapi) ?HANDLE;
+        pub extern "user32" fn RegisterClipboardFormatW(lpszFormat: LPCWSTR) callconv(.winapi) UINT;
         pub extern "user32" fn GetDC(hWnd: ?HWND) callconv(.winapi) ?HDC;
         pub extern "user32" fn ReleaseDC(hWnd: ?HWND, hDC: HDC) callconv(.winapi) c_int;
         pub extern "user32" fn LoadCursorW(

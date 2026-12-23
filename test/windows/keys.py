@@ -284,10 +284,11 @@ def run(window, visible, german, us):
     return checks.failed
 
 
-def on_own_desktop(script, exe):
+def on_own_desktop(script, exe, own_clipboard=False):
     """Run `script --run exe` on a desktop of its own. The focus and the
     keyboard layout of the user's desktop then don't get in the way, nor does
-    this get in the way of the user. Returns the exit code."""
+    this get in the way of the user. All desktops of a window station share a
+    clipboard, so that takes a window station too. Returns the exit code."""
 
     class StartupInfo(c.Structure):
         _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR),
@@ -307,12 +308,33 @@ def on_own_desktop(script, exe):
     user32.CreateDesktopW.argtypes = [
         w.LPCWSTR, c.c_void_p, c.c_void_p, w.DWORD, w.DWORD, c.c_void_p]
     user32.CloseDesktop.argtypes = [w.HANDLE]
+    user32.GetProcessWindowStation.restype = w.HANDLE
+    user32.CreateWindowStationW.restype = w.HANDLE
+    user32.CreateWindowStationW.argtypes = [w.LPCWSTR, w.DWORD, w.DWORD, c.c_void_p]
+    for function in (user32.SetProcessWindowStation, user32.CloseWindowStation):
+        function.argtypes = [w.HANDLE]
+    user32.GetUserObjectInformationW.argtypes = [
+        w.HANDLE, c.c_int, c.c_void_p, w.DWORD, c.c_void_p]
 
     name = f"ghostty-test-{os.getpid()}"
-    desktop = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)
-    if not desktop:
-        raise c.WinError(c.get_last_error())
+    station = desktop = None
+    old_station = user32.GetProcessWindowStation()
     try:
+        if own_clipboard:
+            # Only an administrator can choose the name.
+            station = user32.CreateWindowStationW(None, 0, 0x10000000, None)
+            if not station or not user32.SetProcessWindowStation(station):
+                raise c.WinError(c.get_last_error())
+        desktop = user32.CreateDesktopW(name, None, None, 0, 0x10000000, None)
+        if not desktop:
+            raise c.WinError(c.get_last_error())
+        if own_clipboard:
+            user32.SetProcessWindowStation(old_station)
+            buf = c.create_unicode_buffer(256)
+            if not user32.GetUserObjectInformationW(station, 2, buf, c.sizeof(buf), None):
+                raise c.WinError(c.get_last_error())
+            name = f"{buf.value}\\{name}"
+
         startup, info = StartupInfo(), ProcessInformation()
         startup.cb, startup.desktop = c.sizeof(startup), name
         command = subprocess.list2cmdline(
@@ -330,7 +352,11 @@ def on_own_desktop(script, exe):
         kernel32.CloseHandle(info.thread)
         return code.value
     finally:
-        user32.CloseDesktop(desktop)
+        if desktop:
+            user32.CloseDesktop(desktop)
+        if station:
+            user32.SetProcessWindowStation(old_station)
+            user32.CloseWindowStation(station)
 
 
 @contextmanager

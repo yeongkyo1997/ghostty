@@ -9,6 +9,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | `zig build -Dapp-runtime=win32` | 1 min | Compiles `Surface.zig` and `App.zig` too, which the unit tests may not. Writes `zig-out/bin/ghostty.exe` |
 | `python test/windows/keys.py` | 10 s | After building, for any change to keyboard input |
 | `python test/windows/close.py` | 20 s | After building, for any change to closing the window or to dialogs |
+| `python test/windows/clipboard.py` | 25 s | After building, for any change to the clipboard. Leaves the clipboard of the user alone |
 | `python test/windows/ime.py` | 15 s | After building, for any change to input methods. Types on the user's desktop, so ask the user first |
 | `zig build test -Dapp-runtime=win32 --summary failures > <file> 2>&1` | over 10 min | Once at the end, in the background. The output is over 1 MB, so search the file for `^error: '` |
 | `zig fmt --check --exclude zig-pkg .` | seconds | Before committing. CI checks it |
@@ -30,3 +31,13 @@ hidden desktop. Only `SendInput` to the window in front reaches them.
 
 `ToUnicodeEx` combines a pending dead key with the key it is asked about, even
 with the flag that keeps the keyboard state.
+
+## Clipboard
+
+The clipboard belongs to the window station and not to the desktop, so a hidden
+desktop shares it with the user. `clipboard.py` runs in a window station of its
+own.
+
+ConPTY drops every OSC that the terminal writes to it. `Exec.zig` gets the
+replies to OSC 5522 through as win32-input-mode keys. ConPTY also drops the
+request to read with OSC 52 (`?`), so that can't work.

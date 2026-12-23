@@ -414,7 +414,7 @@ pub fn queueWrite(
     self: *Exec,
     alloc: Allocator,
     td: *termio.Termio.ThreadData,
-    data: []const u8,
+    data_: []const u8,
     linefeed: bool,
 ) !void {
     _ = self;
@@ -422,6 +422,13 @@ pub fn queueWrite(
 
     // If our process is exited then we don't send any more writes.
     if (exec.exited) return;
+
+    const conpty_reply: ?[]const u8 = if (comptime builtin.os.tag == .windows)
+        try conptyClipboardReply(alloc, data_)
+    else
+        null;
+    defer if (conpty_reply) |v| alloc.free(v);
+    const data = conpty_reply orelse data_;
 
     // We go through and chunk the data if necessary to fit into
     // our cached buffers that we can queue to the stream.
@@ -476,6 +483,36 @@ pub fn queueWrite(
             ttyWrite,
         );
     }
+}
+
+/// Encode the reply to a Kitty clipboard request (OSC 5522) for ConPTY, or
+/// return null if the data isn't one. OSC 52 has replies too, but ConPTY never
+/// passes on what they would answer.
+///
+/// ConPTY drops any OSC in its input, so the program would never get the
+/// reply. It doesn't recognize the OSC if each ESC is a key press in
+/// win32-input-mode, which it always understands, and the program still gets
+/// the same characters.
+fn conptyClipboardReply(alloc: Allocator, data: []const u8) Allocator.Error!?[]u8 {
+    if (!std.mem.startsWith(u8, data, "\x1b]5522;")) return null;
+    return try std.mem.replaceOwned(u8, alloc, data, "\x1b", "\x1b[0;0;27;1;0;1_");
+}
+
+test conptyClipboardReply {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    // A read is answered with several packets at once.
+    const reply = (try conptyClipboardReply(alloc, "\x1b]5522;a\x1b\\\x1b]5522;b\x07")).?;
+    defer alloc.free(reply);
+    try testing.expectEqualStrings(
+        "\x1b[0;0;27;1;0;1_]5522;a\x1b[0;0;27;1;0;1_\\" ++
+            "\x1b[0;0;27;1;0;1_]5522;b\x07",
+        reply,
+    );
+
+    try testing.expectEqual(null, try conptyClipboardReply(alloc, "a"));
+    try testing.expectEqual(null, try conptyClipboardReply(alloc, "\x1b[200~a\x1b[201~"));
 }
 
 fn ttyWrite(
