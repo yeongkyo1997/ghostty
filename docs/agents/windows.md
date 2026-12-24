@@ -33,8 +33,12 @@ thread without a window. `Dialog.zig` does the first, `clipboard.zig` and
 ## Keyboard input
 
 A key reaches the shell through the legacy or the Kitty encoding. The app never
-sends the win32 encoding, even if win32-input-mode is on (#56). Tests in
+picks the win32 encoding, even if win32-input-mode is on (#56). Tests in
 `key.zig` check the bytes of all three, so they pass regardless.
+
+Once ConPTY got one win32-input-mode key, it holds back input that ends within
+an escape sequence, such as the ESC of the Escape key, until more comes.
+`Exec.zig` sends such keys as win32-input-mode keys from then on.
 
 Input methods ignore keys from `PostMessage`, and with that everything on a
 hidden desktop. Only `SendInput` to the window in front reaches them.

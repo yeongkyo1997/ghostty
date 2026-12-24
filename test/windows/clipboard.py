@@ -28,13 +28,17 @@ from ctypes import wintypes as w
 
 import close
 import keys
-from close import CTRL_SHIFT
-from keys import user32
+from close import ALT, CTRL_SHIFT, WM_SYSKEYDOWN
+from keys import ESCAPE, user32
 
 CF_TEXT, CF_UNICODETEXT = 1, 13
 
 # Virtual key, scan code
 A, C, H, V = (0x41, 0x1E), (0x43, 0x2E), (0x48, 0x23), (0x56, 0x2F)
+O, BRACKET = (0x4F, 0x18), (0xDB, 0x1A)
+
+# What GetKeyState says is held: the key and its left version
+SHIFT = (0x10, 0xA0)
 
 WM_KILLFOCUS, WM_DESTROYCLIPBOARD = 0x8, 0x307
 TDM_CLICK_VERIFICATION = 0x471
@@ -249,6 +253,20 @@ class Test:
     def typed(self, name, expected):
         self.equal(name, self.window.typed(), expected)
 
+    def escapes(self, when):
+        """Keys that send what could be the start of an escape sequence."""
+        for name, expected, *press in [
+            ("Escape", "\x1b", ESCAPE, ()),
+            ("Escape again", "\x1b", ESCAPE, ()),
+            ("Alt+[", "\x1b[", BRACKET, ALT, WM_SYSKEYDOWN),
+            ("Alt+O", "\x1bo", O, ALT, WM_SYSKEYDOWN),
+            ("Alt+Shift+O", "\x1bO", O, ALT + SHIFT, WM_SYSKEYDOWN),
+            ("two ESC at once", "\x1b\x1b", H, CTRL_SHIFT),
+            ("Escape after those", "\x1b", ESCAPE, ()),
+        ]:
+            self.closer.press(*press)
+            self.typed(f"{name} {when}", expected)
+
     def on_clipboard(self, name, expected):
         keys.wait_for(lambda: get_text() == expected, 1)
         self.equal(name, get_text(), expected)
@@ -256,6 +274,22 @@ class Test:
 
 def open_window(exe, *options):
     return keys.open_window(exe, options, (os.path.abspath(__file__), "--shell"))
+
+
+def escapes(test):
+    """ConPTY must not hold back an ESC after it got the reply to OSC 5522."""
+    test.escapes("before OSC 5522")
+    test.print(kitty_write([("text/plain", "a")]))
+    test.typed("OSC 5522 write before Escape", osc5522("type=write:status=DONE"))
+    test.escapes("after OSC 5522 write")
+
+
+def escapes_after_read(test):
+    put("a")
+    test.print(osc5522("type=read", TEXT))
+    test.typed("OSC 5522 read before Escape", OK + osc5522(
+        f"type=read:status=DATA:mime={TEXT}", b64("a")) + DONE)
+    test.escapes("after OSC 5522 read")
 
 
 def allowed(test):
@@ -458,7 +492,10 @@ def denies_and_exits(test):
 
 def main(exe):
     checks = keys.Checks(None, False)
+    two_escapes = "--keybind=ctrl+shift+h=text:\\x1b\\x1b"
     for run, *options in [
+        (escapes, two_escapes),
+        (escapes_after_read, two_escapes, "--clipboard-read=allow"),
         (allowed, "--clipboard-read=allow", "--clipboard-paste-protection=false",
          "--keybind=ctrl+shift+h=copy_to_clipboard:html"),
         (asks,),

@@ -423,12 +423,15 @@ pub fn queueWrite(
     // If our process is exited then we don't send any more writes.
     if (exec.exited) return;
 
-    const conpty_reply: ?[]const u8 = if (comptime builtin.os.tag == .windows)
-        try conptyClipboardReply(alloc, data_)
-    else
-        null;
-    defer if (conpty_reply) |v| alloc.free(v);
-    const data = conpty_reply orelse data_;
+    const conpty_data: ?[]const u8 = if (comptime builtin.os.tag == .windows) data: {
+        if (try conptyClipboardReply(alloc, data_)) |reply| {
+            exec.conpty_holds_esc = true;
+            break :data reply;
+        }
+        break :data if (exec.conpty_holds_esc) try conptyHeldKey(alloc, data_) else null;
+    } else null;
+    defer if (conpty_data) |v| alloc.free(v);
+    const data = conpty_data orelse data_;
 
     // We go through and chunk the data if necessary to fit into
     // our cached buffers that we can queue to the stream.
@@ -515,6 +518,65 @@ test conptyClipboardReply {
     try testing.expectEqual(null, try conptyClipboardReply(alloc, "\x1b[200~a\x1b[201~"));
 }
 
+/// Encode a key for ConPTY as win32-input-mode if it would hold back what the
+/// key sends, or return null if it wouldn't.
+///
+/// Once ConPTY got anything in win32-input-mode, such as from
+/// `conptyClipboardReply`, it takes input that ends within an escape sequence
+/// for one that was cut off, and waits for the rest. Escape and Alt with some
+/// characters send just that.
+///
+/// The key is where a US keyboard has it, whatever the layout. Programs that
+/// read VT input only get the characters, and others need the modifiers so that
+/// Alt+[ isn't Escape and a typed "[".
+fn conptyHeldKey(alloc: Allocator, data: []const u8) Allocator.Error!?[]u8 {
+    if (data.len == 0 or data.len > 2 or data[0] != 0x1b) return null;
+
+    const alt = data.len == 2;
+    const char = data[data.len - 1];
+    const vk: u8, const scan_code: u8, const shift: bool = switch (char) {
+        // Windows drops the press of Alt+Escape if it knows the key by its code.
+        0x1b => if (alt) .{ 0, 0, false } else .{ 0x1b, 0x01, false },
+        '[' => .{ 0xdb, 0x1a, false },
+        ']' => .{ 0xdd, 0x1b, false },
+        'O' => .{ 'O', 0x18, true },
+        'P' => .{ 'P', 0x19, true },
+        'X' => .{ 'X', 0x2d, true },
+        '^' => .{ '6', 0x07, true },
+        '_' => .{ 0xbd, 0x0c, true },
+        else => return null,
+    };
+    // LEFT_ALT_PRESSED and SHIFT_PRESSED
+    const state = @as(u8, if (alt) 0x02 else 0) | @as(u8, if (shift) 0x10 else 0);
+
+    // The press and the release, as ConPTY makes them from VT input.
+    return try std.fmt.allocPrint(
+        alloc,
+        "\x1b[{0};{1};{2};1;{3};1_\x1b[{0};{1};{2};0;{3};1_",
+        .{ vk, scan_code, char, state },
+    );
+}
+
+test conptyHeldKey {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    for ([_][2][]const u8{
+        .{ "\x1b", "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_" },
+        .{ "\x1b\x1b", "\x1b[0;0;27;1;2;1_\x1b[0;0;27;0;2;1_" },
+        .{ "\x1b[", "\x1b[219;26;91;1;2;1_\x1b[219;26;91;0;2;1_" },
+        .{ "\x1bO", "\x1b[79;24;79;1;18;1_\x1b[79;24;79;0;18;1_" },
+    }) |case| {
+        const actual = (try conptyHeldKey(alloc, case[0])).?;
+        defer alloc.free(actual);
+        try testing.expectEqualStrings(case[1], actual);
+    }
+
+    for ([_][]const u8{ "", "a", "[", "\x1bo", "\x1b[A", "\x1bOP" }) |data| {
+        try testing.expectEqual(null, try conptyHeldKey(alloc, data));
+    }
+}
+
 fn ttyWrite(
     w_: ?*ThreadData.Write,
     _: *xev.Loop,
@@ -570,6 +632,9 @@ pub const ThreadData = struct {
 
     /// The write queue for the data stream.
     write_queue: xev.WriteQueue = .{},
+
+    /// Whether ConPTY holds back an ESC that comes alone. See conptyHeldKey.
+    conpty_holds_esc: bool = false,
 
     /// This is used for both waiting for the process to exit and then
     /// subsequently to wait for the data_stream to close.
