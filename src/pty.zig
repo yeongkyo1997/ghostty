@@ -457,7 +457,9 @@ const WindowsPty = struct {
             .{ .X = @intCast(size.ws_col), .Y = @intCast(size.ws_row) },
             pty.in_pipe_pty,
             pty.out_pipe_pty,
-            0,
+            // Exec.zig has to know whether the console host understands these
+            // keys. Some hosts that do only say so with this flag.
+            windows.PSEUDOCONSOLE_WIN32_INPUT_MODE,
             &pty.pseudo_console,
         );
         if (result != windows.S_OK) return error.Unexpected;

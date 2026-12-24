@@ -424,13 +424,10 @@ pub fn queueWrite(
     // If our process is exited then we don't send any more writes.
     if (exec.exited) return;
 
-    const conpty_data: ?[]const u8 = if (comptime builtin.os.tag == .windows) data: {
-        if (try conptyClipboardReply(alloc, data_)) |reply| {
-            exec.conpty_got_win32_input = true;
-            break :data reply;
-        }
-        break :data if (exec.conpty_got_win32_input) try conptyHeldKey(alloc, data_) else null;
-    } else null;
+    const conpty_data: ?[]const u8 = if (comptime builtin.os.tag == .windows)
+        try exec.conpty_input.encode(alloc, data_)
+    else
+        null;
     defer if (conpty_data) |v| alloc.free(v);
     const data = conpty_data orelse data_;
 
@@ -440,40 +437,9 @@ pub fn queueWrite(
     while (i < data.len) {
         const w = try exec.write_pool.create(alloc);
         w.td = exec;
-        const buf = &w.buf;
-        const slice = slice: {
-            // The maximum end index is either the end of our data or
-            // the end of our buffer, whichever is smaller.
-            const max = @min(data.len, i + buf.len);
-
-            // Fast
-            if (!linefeed) {
-                fastmem.copy(u8, buf, data[i..max]);
-                const len = max - i;
-                i = max;
-                break :slice buf[0..len];
-            }
-
-            // Slow, have to replace \r with \r\n
-            var buf_i: usize = 0;
-            while (i < data.len and buf_i < buf.len - 1) {
-                const ch = data[i];
-                i += 1;
-
-                if (ch != '\r') {
-                    buf[buf_i] = ch;
-                    buf_i += 1;
-                    continue;
-                }
-
-                // CRLF
-                buf[buf_i] = '\r';
-                buf[buf_i + 1] = '\n';
-                buf_i += 2;
-            }
-
-            break :slice buf[0..buf_i];
-        };
+        const chunk = nextChunk(&w.buf, data[i..], linefeed);
+        i += chunk.read;
+        const slice = w.buf[0..chunk.written];
 
         //for (slice) |b| log.warn("write: {x}", .{b});
 
@@ -489,14 +455,184 @@ pub fn queueWrite(
     }
 }
 
+/// Fill the buffer with what comes next in the data. Returns how much of the
+/// data that took, and how much of the buffer it filled.
+///
+/// On Windows, this ends before a CSI sequence that doesn't fit anymore, such
+/// as a win32-input-mode key. Console hosts from before December 2023
+/// (microsoft/terminal#16466) take a sequence that is cut off at the end of a
+/// read for text. They read up to 256 bytes at once, so they can still cut one
+/// off themselves if they fall behind.
+fn nextChunk(buf: []u8, data: []const u8, linefeed: bool) Chunk {
+    var chunk = fillChunk(buf, data, linefeed);
+    if (comptime builtin.os.tag != .windows) return chunk;
+    if (chunk.read == data.len) return chunk;
+
+    const start = std.mem.lastIndexOfScalar(u8, buf[0..chunk.written], 0x1b) orelse return chunk;
+    // It's longer than the buffer.
+    if (start == 0) return chunk;
+    const sequence = buf[start..chunk.written];
+    if (sequence.len > 1 and sequence[1] != '[') return chunk;
+    for (sequence[@min(2, sequence.len)..]) |ch| switch (ch) {
+        // Parameters and intermediates
+        0x20...0x3f => {},
+        else => return chunk,
+    };
+
+    // There is no \r in it, so it's as long in the data.
+    chunk.read -= sequence.len;
+    chunk.written -= sequence.len;
+    return chunk;
+}
+
+const Chunk = struct { read: usize, written: usize };
+
+fn fillChunk(buf: []u8, data: []const u8, linefeed: bool) Chunk {
+    // Fast
+    if (!linefeed) {
+        const len = @min(data.len, buf.len);
+        fastmem.copy(u8, buf, data[0..len]);
+        return .{ .read = len, .written = len };
+    }
+
+    // Slow, have to replace \r with \r\n
+    var i: usize = 0;
+    var buf_i: usize = 0;
+    while (i < data.len and buf_i < buf.len - 1) {
+        const ch = data[i];
+        i += 1;
+
+        if (ch != '\r') {
+            buf[buf_i] = ch;
+            buf_i += 1;
+            continue;
+        }
+
+        // CRLF
+        buf[buf_i] = '\r';
+        buf[buf_i + 1] = '\n';
+        buf_i += 2;
+    }
+
+    return .{ .read = i, .written = buf_i };
+}
+
+test "nextChunk keeps win32-input-mode keys whole" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const key = "\x1b[0;0;27;1;0;1_";
+    const filler: [80]u8 = @splat('a');
+
+    // Every place that the end of a chunk could be in the key.
+    for (0..80) |before| for ([_]bool{ false, true }) |linefeed| {
+        var data_buf: [200]u8 = undefined;
+        const data = try std.mem.print(&data_buf, "{s}{s}]5522;{s}\\{s}", .{
+            filler[0..before], key, filler[0..50], key,
+        });
+
+        var sent: [200]u8 = undefined;
+        var sent_len: usize = 0;
+        var keys: usize = 0;
+        var i: usize = 0;
+        while (i < data.len) {
+            var buf: [64]u8 = undefined;
+            const chunk = nextChunk(&buf, data[i..], linefeed);
+            try testing.expect(chunk.read > 0);
+            i += chunk.read;
+            keys += std.mem.count(u8, buf[0..chunk.written], key);
+            @memcpy(sent[sent_len..][0..chunk.written], buf[0..chunk.written]);
+            sent_len += chunk.written;
+        }
+
+        try testing.expectEqualStrings(data, sent[0..sent_len]);
+        try testing.expectEqual(2, keys);
+    };
+}
+
+test "nextChunk with other input" {
+    const testing = std.testing;
+    var buf: [8]u8 = undefined;
+
+    // An escape sequence that never ends still gets sent.
+    var chunk = nextChunk(&buf, "\x1b[1;2;3;4;5;6", false);
+    try testing.expectEqualStrings("\x1b[1;2;3;", buf[0..chunk.written]);
+    chunk = nextChunk(&buf, "a\x1b", false);
+    try testing.expectEqualStrings("a\x1b", buf[0..chunk.written]);
+
+    chunk = nextChunk(&buf, "\ra\rb\rc", true);
+    try testing.expectEqualStrings("\r\na\r\nb\r\n", buf[0..chunk.written]);
+    try testing.expectEqual(5, chunk.read);
+}
+
+/// Decides which input ConPTY gets in win32-input-mode.
+const ConptyInput = struct {
+    /// Whether the console host ever set mode 9001, and so understands keys in
+    /// win32-input-mode. It does until it exits, even if the mode of the
+    /// terminal gets reset. Windows 10 has hosts that don't.
+    knows_win32_input: bool = false,
+
+    /// Whether ConPTY got a key in win32-input-mode, and so holds back an ESC
+    /// that comes alone from then on. See conptyHeldKey.
+    got_win32_input: bool = false,
+
+    /// Returns what to write in place of the data, or null to write the data.
+    ///
+    /// A console host that doesn't know win32-input-mode gets no reply to OSC
+    /// 5522 at all. The program can't get one either way, because ConPTY drops
+    /// an OSC. But such a host takes the rest of an OSC for typed text if it
+    /// reads it in parts, and all of a win32-input-mode key. To the program
+    /// it's like a terminal without OSC 5522, which doesn't answer either.
+    fn encode(self: *ConptyInput, alloc: Allocator, data: []const u8) Allocator.Error!?[]const u8 {
+        if (try conptyClipboardReply(alloc, data)) |reply| {
+            if (!self.knows_win32_input) {
+                alloc.free(reply);
+                log.info("no reply to OSC 5522, the console host doesn't know win32-input-mode", .{});
+                return "";
+            }
+            self.got_win32_input = true;
+            return reply;
+        }
+        return if (self.got_win32_input) try conptyHeldKey(alloc, data) else null;
+    }
+
+    test encode {
+        const testing = std.testing;
+        const alloc = testing.allocator;
+        const reply = "\x1b]5522;type=write:status=DONE\x1b\\";
+
+        // The console host didn't ask for win32-input-mode.
+        var input: ConptyInput = .{};
+        for (0..2) |_| {
+            const actual = (try input.encode(alloc, reply)).?;
+            defer alloc.free(actual);
+            try testing.expectEqualStrings("", actual);
+            try testing.expectEqual(null, try input.encode(alloc, "\x1b"));
+            try testing.expectEqual(null, try input.encode(alloc, "a"));
+        }
+
+        // It did, but a lone ESC stays as it is until there was a reply.
+        input = .{ .knows_win32_input = true };
+        try testing.expectEqual(null, try input.encode(alloc, "\x1b"));
+        for ([_][2][]const u8{
+            .{ reply, "\x1b[0;0;27;1;0;1_]5522;type=write:status=DONE\x1b[0;0;27;1;0;1_\\" },
+            .{ "\x1b", "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_" },
+        }) |case| {
+            const actual = (try input.encode(alloc, case[0])).?;
+            defer alloc.free(actual);
+            try testing.expectEqualStrings(case[1], actual);
+        }
+        try testing.expectEqual(null, try input.encode(alloc, "a"));
+    }
+};
+
 /// Encode the reply to a Kitty clipboard request (OSC 5522) for ConPTY, or
 /// return null if the data isn't one. OSC 52 has replies too, but ConPTY never
 /// passes on what they would answer.
 ///
 /// ConPTY drops any OSC in its input, so the program would never get the
 /// reply. It doesn't recognize the OSC if each ESC is a key press in
-/// win32-input-mode, which it always understands, and the program still gets
-/// the same characters.
+/// win32-input-mode, and the program still gets the same characters.
 fn conptyClipboardReply(alloc: Allocator, data: []const u8) Allocator.Error!?[]u8 {
     if (!std.mem.startsWith(u8, data, "\x1b]5522;")) return null;
     return try std.mem.replaceOwned(u8, alloc, data, "\x1b", "\x1b[0;0;27;1;0;1_");
@@ -646,9 +782,8 @@ pub const ThreadData = struct {
     /// The write queue for the data stream.
     write_queue: xev.WriteQueue = .{},
 
-    /// Whether ConPTY got a key in win32-input-mode, and so holds back an ESC
-    /// that comes alone from then on. See conptyHeldKey.
-    conpty_got_win32_input: bool = false,
+    /// What ConPTY needs to get in place of some input.
+    conpty_input: ConptyInput = .{},
 
     /// This is used for both waiting for the process to exit and then
     /// subsequently to wait for the data_stream to close.

@@ -79,6 +79,11 @@ pub const Message = union(enum) {
     /// Enable or disable linefeed mode (mode 20).
     linefeed_mode: bool,
 
+    /// The console host behind ConPTY asked for keys in win32-input-mode
+    /// (mode 9001). It understands them from then on, so nothing takes this
+    /// back.
+    conpty_knows_win32_input: void,
+
     /// The surface gained or lost focus.
     focused: bool,
 

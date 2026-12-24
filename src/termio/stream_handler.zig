@@ -741,6 +741,10 @@ pub const StreamHandler = struct {
                 self.messageWriter(.{ .linefeed_mode = enabled });
             },
 
+            .win32_input => if (comptime builtin.os.tag == .windows) {
+                if (enabled) self.messageWriter(.{ .conpty_knows_win32_input = {} });
+            },
+
             .in_band_size_reports => if (enabled) self.messageWriter(.{
                 .size_report = .mode_2048,
             }),

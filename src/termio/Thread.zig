@@ -349,6 +349,9 @@ fn drainMailbox(
             },
             .start_synchronized_output => self.startSynchronizedOutput(cb),
             .linefeed_mode => |v| self.flags.linefeed_mode = v,
+            .conpty_knows_win32_input => switch (data.backend) {
+                .exec => |*exec| exec.conpty_input.knows_win32_input = true,
+            },
             .focused => |v| try io.focusGained(data, v),
             .write_small => |v| try io.queueWrite(
                 data,

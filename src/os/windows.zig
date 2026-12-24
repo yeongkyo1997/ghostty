@@ -419,6 +419,11 @@ pub const XBUTTON2 = 2;
 /// behind `\Device\CNG` (what ProcessPrng and BCryptGenRandom draw from).
 pub const IOCTL_KSEC_GEN_RANDOM: CTL_CODE = windows.IOCTL.KSEC.GEN_RANDOM;
 
+/// Makes the console host ask for keys in win32-input-mode (mode 9001). This
+/// is from the source of Windows Terminal and not in the Windows SDK. Hosts
+/// from before June 2020 ignore it, and current ones ask regardless.
+pub const PSEUDOCONSOLE_WIN32_INPUT_MODE: DWORD = 0x4;
+
 pub const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE = ProcThreadAttributeValue(
     .ProcThreadAttributePseudoConsole,
     false,
