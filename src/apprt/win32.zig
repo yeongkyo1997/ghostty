@@ -14,5 +14,6 @@ test {
     _ = @import("win32/key.zig");
     _ = @import("win32/link.zig");
     _ = @import("win32/message.zig");
+    _ = @import("win32/mouse.zig");
     _ = @import("win32/preview.zig");
 }

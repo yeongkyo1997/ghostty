@@ -164,6 +164,12 @@ pub const TASKDIALOGCONFIG = extern struct {
         if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(TASKDIALOGCONFIG) == 160);
     }
 };
+pub const TRACKMOUSEEVENT = extern struct {
+    cbSize: DWORD = @sizeOf(TRACKMOUSEEVENT),
+    dwFlags: DWORD,
+    hwndTrack: HWND,
+    dwHoverTime: DWORD = 0,
+};
 pub const MONITORINFO = extern struct {
     cbSize: DWORD,
     rcMonitor: RECT,
@@ -226,8 +232,21 @@ pub const PIXELFORMATDESCRIPTOR = extern struct {
 pub const RESOURCE = *align(1) const anyopaque;
 
 // Well-known constant values
+pub const HTCLIENT = 1;
 pub const HWND_MESSAGE: HWND = @ptrFromInt(@as(usize, @bitCast(@as(isize, -3))));
+pub const IDC_APPSTARTING: RESOURCE = @ptrFromInt(32650);
 pub const IDC_ARROW: RESOURCE = @ptrFromInt(32512);
+pub const IDC_CROSS: RESOURCE = @ptrFromInt(32515);
+pub const IDC_HAND: RESOURCE = @ptrFromInt(32649);
+pub const IDC_HELP: RESOURCE = @ptrFromInt(32651);
+pub const IDC_IBEAM: RESOURCE = @ptrFromInt(32513);
+pub const IDC_NO: RESOURCE = @ptrFromInt(32648);
+pub const IDC_SIZEALL: RESOURCE = @ptrFromInt(32646);
+pub const IDC_SIZENESW: RESOURCE = @ptrFromInt(32643);
+pub const IDC_SIZENS: RESOURCE = @ptrFromInt(32645);
+pub const IDC_SIZENWSE: RESOURCE = @ptrFromInt(32642);
+pub const IDC_SIZEWE: RESOURCE = @ptrFromInt(32644);
+pub const IDC_WAIT: RESOURCE = @ptrFromInt(32514);
 pub const IDCANCEL = 2;
 pub const IDOK = 1;
 pub const INFINITE = 4294967295;
@@ -316,6 +335,7 @@ pub const TDF_POSITION_RELATIVE_TO_WINDOW = 0x1000;
 pub const TDF_SIZE_TO_CONTENT = 0x01000000;
 pub const TDM_CLICK_BUTTON = 0x0466;
 pub const TDN_CREATED = 0;
+pub const TME_LEAVE = 0x00000002;
 /// ToUnicodeEx wFlags: don't change the state of the keyboard, such as a
 /// pending dead key.
 pub const TOUNICODE_KEEP_STATE = 0x4;
@@ -352,6 +372,7 @@ pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
 pub const WAIT_OBJECT_0 = 0;
 pub const WM_APP = 0x8000;
+pub const WM_CAPTURECHANGED = 0x0215;
 pub const WM_CHAR = 0x0102;
 pub const WM_CLOSE = 0x0010;
 pub const WM_DEADCHAR = 0x0103;
@@ -367,10 +388,18 @@ pub const WM_KEYLAST = 0x0109;
 pub const WM_KEYUP = 0x0101;
 pub const WM_KILLFOCUS = 0x0008;
 pub const WM_LBUTTONDOWN = 0x0201;
+pub const WM_LBUTTONUP = 0x0202;
 pub const WM_MBUTTONDOWN = 0x0207;
+pub const WM_MBUTTONUP = 0x0208;
 pub const WM_MENUCHAR = 0x0120;
+pub const WM_MOUSEHWHEEL = 0x020E;
+pub const WM_MOUSELEAVE = 0x02A3;
+pub const WM_MOUSEMOVE = 0x0200;
+pub const WM_MOUSEWHEEL = 0x020A;
 pub const WM_PAINT = 0x000F;
 pub const WM_RBUTTONDOWN = 0x0204;
+pub const WM_RBUTTONUP = 0x0205;
+pub const WM_SETCURSOR = 0x0020;
 pub const WM_SETFOCUS = 0x0007;
 pub const WM_SIZE = 0x0005;
 pub const WM_SYSCHAR = 0x0106;
@@ -379,6 +408,8 @@ pub const WM_SYSKEYDOWN = 0x0104;
 pub const WM_SYSKEYUP = 0x0105;
 pub const WM_TIMER = 0x0113;
 pub const WM_XBUTTONDOWN = 0x020B;
+pub const WM_XBUTTONUP = 0x020C;
+pub const WHEEL_DELTA = 120;
 pub const WS_OVERLAPPED = 0x00000000;
 pub const WS_OVERLAPPEDWINDOW = 0x00CF0000;
 
@@ -645,6 +676,10 @@ pub const exp = struct {
         pub extern "user32" fn GetClientRect(hWnd: HWND, lpRect: *RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn ValidateRect(hWnd: HWND, lpRect: ?*const RECT) callconv(.winapi) BOOL;
         pub extern "user32" fn GetDpiForWindow(hwnd: HWND) callconv(.winapi) UINT;
+        pub extern "user32" fn ScreenToClient(hWnd: HWND, lpPoint: *POINT) callconv(.winapi) BOOL;
+        pub extern "user32" fn SetCapture(hWnd: HWND) callconv(.winapi) ?HWND;
+        pub extern "user32" fn ReleaseCapture() callconv(.winapi) BOOL;
+        pub extern "user32" fn TrackMouseEvent(lpEventTrack: *TRACKMOUSEEVENT) callconv(.winapi) BOOL;
         pub extern "user32" fn GetKeyState(nVirtKey: c_int) callconv(.winapi) c_short;
         pub extern "user32" fn GetKeyboardState(lpKeyState: *[256]u8) callconv(.winapi) BOOL;
         pub extern "user32" fn GetKeyboardLayout(idThread: DWORD) callconv(.winapi) ?HKL;
@@ -707,6 +742,7 @@ pub const exp = struct {
             hInstance: ?HINSTANCE,
             lpCursorName: RESOURCE,
         ) callconv(.winapi) ?HCURSOR;
+        pub extern "user32" fn SetCursor(hCursor: ?HCURSOR) callconv(.winapi) ?HCURSOR;
         pub extern "user32" fn LoadIconW(
             hInstance: ?HINSTANCE,
             lpIconName: RESOURCE,

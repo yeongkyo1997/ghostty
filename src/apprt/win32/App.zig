@@ -297,6 +297,14 @@ pub fn performAction(
             return true;
         },
 
+        .mouse_shape => switch (target) {
+            .app => return false,
+            .surface => |surface| {
+                surface.rt_surface.setMouseShape(value);
+                return true;
+            },
+        },
+
         // Unimplemented
         .new_window,
         .new_tab,
@@ -332,7 +340,6 @@ pub fn performAction(
         .set_window_title,
         .prompt_title,
         .pwd,
-        .mouse_shape,
         .mouse_visibility,
         .mouse_over_link,
         .renderer_health,

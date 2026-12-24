@@ -17,6 +17,7 @@ const clipboard = @import("clipboard.zig");
 const ime = @import("ime.zig");
 const key = @import("key.zig");
 const message = @import("message.zig");
+const mouse = @import("mouse.zig");
 const preview = @import("preview.zig");
 
 const log = std.log.scoped(.win32);
@@ -56,6 +57,23 @@ input_method: ime.Ime = .{},
 /// there is no accent.
 dead_keys: std.ArrayList(DeadKey) = .empty,
 dead_keys_buf: [4]DeadKey = undefined,
+
+/// Where the mouse was in the last message about it, or `mouse.outside`. While
+/// a button is held, this can be a real position out of the window.
+mouse_pos: apprt.CursorPos = mouse.outside,
+
+/// What the mouse looks like in the terminal.
+mouse_shape: terminal.MouseShape = .text,
+
+/// The buttons that were pressed in the terminal and are still held. The mouse
+/// is captured while there are any, so that we also get what happens out of the
+/// window.
+mouse_buttons: std.EnumSet(input.MouseButton) = .empty,
+
+/// Windows will send WM_MOUSELEAVE.
+mouse_tracked: bool = false,
+
+horizontal_wheel: mouse.HorizontalWheel = .{},
 
 /// Where the window goes when it leaves fullscreen, or null if it isn't
 /// fullscreen.
@@ -240,7 +258,30 @@ fn wndProc(
         windows.WM_XBUTTONDOWN,
         => {
             ime.Ime.complete(hwnd);
-            return user32.DefWindowProcW(hwnd, msg, wparam, lparam);
+            self.mouseButton(.press, msg, wparam, lparam);
+        },
+        windows.WM_LBUTTONUP,
+        windows.WM_RBUTTONUP,
+        windows.WM_MBUTTONUP,
+        windows.WM_XBUTTONUP,
+        => self.mouseButton(.release, msg, wparam, lparam),
+        windows.WM_CAPTURECHANGED => self.mouseCaptureLost(),
+
+        windows.WM_MOUSEMOVE => self.mouseMoved(mouse.position(mouse.point(lparam))),
+        windows.WM_MOUSELEAVE => {
+            self.mouse_tracked = false;
+            if (!self.mouseCaptured()) self.mouseMoved(mouse.outside);
+        },
+        windows.WM_MOUSEWHEEL,
+        windows.WM_MOUSEHWHEEL,
+        => self.mouseWheel(msg, wparam, lparam),
+
+        windows.WM_SETCURSOR => {
+            // Windows has its own cursors for the frame.
+            const hit: u16 = @truncate(@as(usize, @bitCast(lparam)));
+            if (hit != windows.HTCLIENT) return user32.DefWindowProcW(hwnd, msg, wparam, lparam);
+            self.showCursor();
+            return 1;
         },
 
         // Without this, a key that isn't in an open menu makes a sound.
@@ -599,6 +640,115 @@ fn heldMods() input.Mods {
     };
 }
 
+fn mouseCaptured(self: *const Self) bool {
+    return self.mouse_buttons.count() > 0;
+}
+
+fn mouseMoved(self: *Self, new_pos: apprt.CursorPos) void {
+    const inside = mouse.contains(self.size, new_pos);
+    if (inside and !self.mouse_tracked and !self.mouseCaptured()) {
+        var track: windows.TRACKMOUSEEVENT = .{
+            .dwFlags = windows.TME_LEAVE,
+            .hwndTrack = self.hwnd,
+        };
+        self.mouse_tracked = user32.TrackMouseEvent(&track).toBool();
+    }
+
+    // Windows also sends this if the mouse didn't move. The core would take
+    // that for a drag, which replaces the selection of a double click on a
+    // link.
+    const pos = if (inside or self.mouseCaptured()) new_pos else mouse.outside;
+    if (std.meta.eql(pos, self.mouse_pos)) return;
+
+    self.mouse_pos = pos;
+    self.core_surface.cursorPosCallback(pos, heldMods()) catch |err| {
+        log.warn("error in cursor position callback err={}", .{err});
+    };
+}
+
+fn mouseButton(
+    self: *Self,
+    state: input.MouseButtonState,
+    msg: windows.UINT,
+    wparam: windows.WPARAM,
+    lparam: windows.LPARAM,
+) void {
+    const button = mouse.button(msg, wparam) orelse return;
+    const pos = mouse.position(mouse.point(lparam));
+    switch (state) {
+        .press => {
+            if (!self.mouseCaptured()) _ = user32.SetCapture(self.hwnd);
+            self.mouse_buttons.insert(button);
+            self.mouseMoved(pos);
+            self.reportMouseButton(.press, button);
+        },
+        .release => {
+            // The press can have been somewhere else, such as a double click
+            // on the title bar that maximized the window.
+            if (!self.mouse_buttons.contains(button)) return;
+
+            self.mouseMoved(pos);
+            self.mouse_buttons.remove(button);
+            self.reportMouseButton(.release, button);
+            if (!self.mouseCaptured()) {
+                _ = user32.ReleaseCapture();
+                self.mouseMoved(pos);
+            }
+        },
+    }
+}
+
+/// Another window took the mouse, so we won't get the release of the buttons.
+fn mouseCaptureLost(self: *Self) void {
+    if (!self.mouseCaptured()) return;
+    var held = self.mouse_buttons.iterator();
+    while (held.next()) |button| self.reportMouseButton(.release, button);
+    self.mouse_buttons = .empty;
+    self.mouseMoved(self.mouse_pos);
+}
+
+fn reportMouseButton(
+    self: *Self,
+    state: input.MouseButtonState,
+    button: input.MouseButton,
+) void {
+    _ = self.core_surface.mouseButtonCallback(state, button, heldMods()) catch |err| {
+        log.warn("error in mouse button callback err={}", .{err});
+    };
+}
+
+fn mouseWheel(
+    self: *Self,
+    msg: windows.UINT,
+    wparam: windows.WPARAM,
+    lparam: windows.LPARAM,
+) void {
+    var point = mouse.point(lparam);
+    if (!user32.ScreenToClient(self.hwnd, &point).toBool()) return;
+    self.mouseMoved(mouse.position(point));
+
+    const x: f64, const y: f64 = switch (msg) {
+        windows.WM_MOUSEHWHEEL => .{ self.horizontal_wheel.ticks(wparam), 0 },
+        else => .{ 0, mouse.verticalTicks(wparam) },
+    };
+    self.core_surface.scrollCallback(x, y, .{}) catch |err| {
+        log.warn("error in scroll callback err={}", .{err});
+    };
+}
+
+/// Change what the mouse looks like in the terminal. The core can be locked
+/// when it calls this.
+pub fn setMouseShape(self: *Self, shape: terminal.MouseShape) void {
+    self.mouse_shape = shape;
+
+    // Otherwise, the mouse is over something else, which decides that.
+    if (self.mouseCaptured() or mouse.contains(self.size, self.mouse_pos)) self.showCursor();
+}
+
+fn showCursor(self: *const Self) void {
+    _ = user32.SetCursor(user32.LoadCursorW(null, mouse.cursor(self.mouse_shape)));
+}
+
 /// Cover the monitor that the window is on, or go back to where the window
 /// was before.
 pub fn toggleFullscreen(self: *Self) !void {
@@ -846,9 +996,7 @@ pub fn getSize(self: *const Self) !apprt.SurfaceSize {
 }
 
 pub fn getCursorPos(self: *const Self) !apprt.CursorPos {
-    // TODO(win32): return the cursor position in the window.
-    _ = self;
-    return error.NotImplemented;
+    return self.mouse_pos;
 }
 
 pub fn supportsClipboard(
