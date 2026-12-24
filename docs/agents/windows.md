@@ -21,11 +21,19 @@ suite always fails these two tests:
 - `lib.tinyio.windows.test.windows: realPath resolves through symlinks`
 - `lib.tinyio.test.test.deleteFile edge cases`
 
+## Callbacks from the core
+
+The core can hold the renderer lock while it calls the apprt. A Win32 call that
+dispatches messages then re-enters `wndProc`, which deadlocks once it calls the
+core. Post a message to the window and make the call from there, or make it on a
+thread without a window. `Dialog.zig` does the first, `clipboard.zig` and
+`link.zig` the second.
+
 ## Keyboard input
 
-ConPTY doesn't always ask for win32-input-mode, so a key can reach the shell
-through any of the three encodings. Tests in `key.zig` check the bytes of the
-legacy, Kitty, and win32 encodings.
+A key reaches the shell through the legacy or the Kitty encoding. The app never
+sends the win32 encoding, even if win32-input-mode is on (#56). Tests in
+`key.zig` check the bytes of all three, so they pass regardless.
 
 Input methods ignore keys from `PostMessage`, and with that everything on a
 hidden desktop. Only `SendInput` to the window in front reaches them.

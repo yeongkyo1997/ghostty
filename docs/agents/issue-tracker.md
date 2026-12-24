@@ -41,7 +41,8 @@ Create a GitHub issue.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read it as in **Read an issue** above.
+Read it as in **Read an issue** above, and count its open blockers as in
+**Count open blockers**. If there are any, name them and ask before starting.
 
 ## Wayfinding operations
 
