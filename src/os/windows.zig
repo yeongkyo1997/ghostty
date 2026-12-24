@@ -371,6 +371,7 @@ pub const VK_UP = 0x26;
 pub const VOLUME_NAME_DOS = 0x0;
 pub const WAIT_FAILED = 0xFFFFFFFF;
 pub const WAIT_OBJECT_0 = 0;
+pub const WHEEL_DELTA = 120;
 pub const WM_APP = 0x8000;
 pub const WM_CAPTURECHANGED = 0x0215;
 pub const WM_CHAR = 0x0102;
@@ -409,9 +410,10 @@ pub const WM_SYSKEYUP = 0x0105;
 pub const WM_TIMER = 0x0113;
 pub const WM_XBUTTONDOWN = 0x020B;
 pub const WM_XBUTTONUP = 0x020C;
-pub const WHEEL_DELTA = 120;
 pub const WS_OVERLAPPED = 0x00000000;
 pub const WS_OVERLAPPEDWINDOW = 0x00CF0000;
+pub const XBUTTON1 = 1;
+pub const XBUTTON2 = 2;
 
 /// IOCTL that fills the output buffer with bytes from the kernel CSPRNG
 /// behind `\Device\CNG` (what ProcessPrng and BCryptGenRandom draw from).

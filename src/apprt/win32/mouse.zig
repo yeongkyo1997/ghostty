@@ -76,7 +76,11 @@ pub const HorizontalWheel = struct {
 };
 
 fn wheelDelta(wparam: windows.WPARAM) i16 {
-    return @bitCast(@as(u16, @truncate(wparam >> 16)));
+    return @bitCast(highWord(wparam));
+}
+
+fn highWord(wparam: windows.WPARAM) u16 {
+    return @truncate(wparam >> 16);
 }
 
 test verticalTicks {
@@ -123,9 +127,9 @@ pub fn button(msg: windows.UINT, wparam: windows.WPARAM) ?input.MouseButton {
 
         // Back and forward. Terminals number the directions of the wheel
         // before these.
-        windows.WM_XBUTTONDOWN, windows.WM_XBUTTONUP => switch (@as(u16, @truncate(wparam >> 16))) {
-            1 => .eight,
-            2 => .nine,
+        windows.WM_XBUTTONDOWN, windows.WM_XBUTTONUP => switch (highWord(wparam)) {
+            windows.XBUTTON1 => .eight,
+            windows.XBUTTON2 => .nine,
             else => null,
         },
 

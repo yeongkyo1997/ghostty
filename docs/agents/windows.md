@@ -11,7 +11,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | `python test/windows/close.py` | 20 s | After building, for any change to closing the window or to dialogs |
 | `python test/windows/clipboard.py` | 1 min | After building, for any change to the clipboard or its dialogs. Leaves the clipboard of the user alone. Fails with "access denied" while the screen is locked |
 | `python test/windows/config.py` | 30 s | After building, for any change to reloading the configuration or to dialogs |
-| `python test/windows/mouse.py` | 40 s | After building, for any change to the mouse. Uses a clipboard of its own like `clipboard.py`, so don't run it twice at a time |
+| `python test/windows/mouse.py` | 40 s | After building, for any change to the mouse. Has the limits of `clipboard.py`, so don't run both at a time |
 | `python test/windows/ime.py` | 15 s | After building, for any change to input methods. Types on the user's desktop, so ask the user first |
 | `zig build test -Dapp-runtime=win32 --summary failures > <file> 2>&1` | over 10 min | Once at the end, in the background. The output is over 1 MB, so search the file for `^error: '` |
 | `zig fmt --check --exclude zig-pkg .` | seconds | Before committing. CI checks it |

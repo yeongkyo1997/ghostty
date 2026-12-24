@@ -9,8 +9,7 @@ library is needed. Exits with 1 if a check failed.
 
 This runs in a window station of its own like clipboard.py, because it copies
 what is selected to see it. There is no real mouse there, so the messages are
-made up. That the mouse is captured and that links look like links has to be
-checked by hand too.
+made up. Dragging and hovering with a real one has to be checked by hand.
 """
 
 import argparse
@@ -31,10 +30,10 @@ WM_MOUSEWHEEL, WM_MOUSEHWHEEL = 0x20A, 0x20E
 # Down message, up message, wparam of both
 LEFT, RIGHT, MIDDLE = (0x201, 0x202, 0), (0x204, 0x205, 0), (0x207, 0x208, 0)
 BACK, FORWARD = (0x20B, 0x20C, 1 << 16), (0x20B, 0x20C, 2 << 16)
+SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 0x1, 0x4, 0x10
 
 ARROW, IBEAM, HAND, SIZEWE = 32512, 32513, 32649, 32644
 HTCLIENT, HTCAPTION, HTRIGHT = 1, 2, 11
-CTRL = (0x11, 0xA2)
 
 for name, restype, argtypes in [
     ("SendMessageW", c.c_ssize_t, [w.HWND, w.UINT, c.c_size_t, c.c_ssize_t]),
@@ -81,14 +80,18 @@ class Test(clipboard.Test):
     def up(self, position, button=LEFT):
         self.post(button[1], button[2], position)
 
+    def pause(self):
+        """Wait until a click doesn't count as another one of the last ones."""
+        time.sleep(0.6)
+
     def click(self, position, times=1, button=LEFT):
-        time.sleep(0.6)  # Not another click of the last ones
+        self.pause()
         for _ in range(times):
             self.down(position, button)
             self.up(position, button)
 
     def drag(self, *positions):
-        time.sleep(0.6)
+        self.pause()
         self.down(positions[0])
         for position in positions[1:]:
             self.move(position)
@@ -157,7 +160,7 @@ def selects(test):
     test.on_clipboard("a release without a press does nothing", "nothing")
 
     # Another window takes the mouse in the middle of a drag.
-    time.sleep(0.6)
+    test.pause()
     test.down(at(0, 1))
     test.move(at(4, 1))
     user32.ReleaseCapture()  # Shares the input state of the window
@@ -168,8 +171,8 @@ def selects(test):
     test.on_clipboard("moving after that selects nothing", "four")
 
     test.print("\x1b[2J\x1b[Hsee https://example.com/a now")
-    url = lambda: test.click(at(10, 0), 2)
-    test.selected("double click on a link", url, "https://example.com/a")
+    test.selected("double click on a link", lambda: test.click(at(10, 0), 2),
+                  "https://example.com/a")
 
 
 def scrolls(test):
@@ -192,7 +195,7 @@ def scrolls(test):
     test.wheel(-1200, middle)
     test.equal("several ticks in one message", number(), bottom)
 
-    time.sleep(0.6)
+    test.pause()
     test.down(test.at(2, 2))
     test.move((test.at(2, 0)[0], -200))
     time.sleep(0.5)
@@ -203,7 +206,8 @@ def scrolls(test):
 
 def reports(test):
     at = test.at
-    user32.SetWindowPos(test.window.hwnd, None, -3000, -2000, 0, 0, 0x15)
+    user32.SetWindowPos(test.window.hwnd, None, -3000, -2000, 0, 0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
     test.print("\x1b[2J\x1b[H\x1b[?1002h\x1b[?1006h")
     test.window.typed()
     for name, button, code in [("left", LEFT, 0), ("middle", MIDDLE, 1), ("right", RIGHT, 2),
@@ -244,10 +248,10 @@ def shapes(test):
 
     # There is no real mouse over the window, so Windows says that it left at
     # once. Holding a button prevents that.
-    time.sleep(0.6)
+    test.pause()
     test.window.focus(True)
     state = (c.c_ubyte * 256)()
-    for vk in CTRL:
+    for vk in keys.CTRL:
         state[vk] = 0x80
     user32.SetKeyboardState(state)
     test.down(test.at(10, 0))
