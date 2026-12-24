@@ -6,9 +6,9 @@
 
 GitHub Issues on the fork `yeongkyo1997/ghostty`, never upstream `ghostty-org/ghostty`. See `docs/agents/issue-tracker.md`.
 
-### Windows builds and tests
+### Windows
 
-Commands, their times, and known failures: `docs/agents/windows.md`. Read before the first build or test on Windows.
+Win32 apprt pitfalls, build and test commands, and known failures: `docs/agents/windows.md`. Read before changing `src/apprt/win32`, and before the first build or test on Windows.
 
 ### Input stack
 
