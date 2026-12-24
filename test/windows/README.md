@@ -49,8 +49,9 @@ can't check.
 ## clipboard.py
 
 Copies and pastes in a real Ghostty window with keys, OSC 52, and OSC 5522, on
-a clipboard of its own, and answers the dialogs that ask first. The top of the file says how to run it and what it
-can't check.
+a clipboard of its own, and answers the dialogs that ask first. Also checks that
+Escape still works after OSC 5522. The top of the file says how to run it and
+what it can't check.
 
 ## config.py
 

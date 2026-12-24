@@ -16,6 +16,7 @@ const build_config = @import("../build_config.zig");
 const configpkg = @import("../config.zig");
 const crash = @import("../crash/main.zig");
 const fastmem = @import("../fastmem.zig");
+const input_win32 = @import("../input/win32.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const shell_integration = @import("shell_integration.zig");
@@ -425,10 +426,10 @@ pub fn queueWrite(
 
     const conpty_data: ?[]const u8 = if (comptime builtin.os.tag == .windows) data: {
         if (try conptyClipboardReply(alloc, data_)) |reply| {
-            exec.conpty_holds_esc = true;
+            exec.conpty_got_win32_input = true;
             break :data reply;
         }
-        break :data if (exec.conpty_holds_esc) try conptyHeldKey(alloc, data_) else null;
+        break :data if (exec.conpty_got_win32_input) try conptyHeldKey(alloc, data_) else null;
     } else null;
     defer if (conpty_data) |v| alloc.free(v);
     const data = conpty_data orelse data_;
@@ -518,8 +519,8 @@ test conptyClipboardReply {
     try testing.expectEqual(null, try conptyClipboardReply(alloc, "\x1b[200~a\x1b[201~"));
 }
 
-/// Encode a key for ConPTY as win32-input-mode if it would hold back what the
-/// key sends, or return null if it wouldn't.
+/// Encode the key at the end of the data for ConPTY as win32-input-mode if it
+/// would hold back what the key sends, or return null if it wouldn't.
 ///
 /// Once ConPTY got anything in win32-input-mode, such as from
 /// `conptyClipboardReply`, it takes input that ends within an escape sequence
@@ -530,11 +531,13 @@ test conptyClipboardReply {
 /// read VT input only get the characters, and others need the modifiers so that
 /// Alt+[ isn't Escape and a typed "[".
 fn conptyHeldKey(alloc: Allocator, data: []const u8) Allocator.Error!?[]u8 {
-    if (data.len == 0 or data.len > 2 or data[0] != 0x1b) return null;
+    if (data.len == 0) return null;
+    const byte = data[data.len - 1];
+    const alt = data.len > 1 and data[data.len - 2] == 0x1b;
+    if (!alt and byte != 0x1b) return null;
+    const rest = data[0 .. data.len - @as(usize, if (alt) 2 else 1)];
 
-    const alt = data.len == 2;
-    const char = data[data.len - 1];
-    const vk: u8, const scan_code: u8, const shift: bool = switch (char) {
+    const vk: u8, const scan_code: u8, const shift: bool = switch (byte) {
         // Windows drops the press of Alt+Escape if it knows the key by its code.
         0x1b => if (alt) .{ 0, 0, false } else .{ 0x1b, 0x01, false },
         '[' => .{ 0xdb, 0x1a, false },
@@ -544,16 +547,18 @@ fn conptyHeldKey(alloc: Allocator, data: []const u8) Allocator.Error!?[]u8 {
         'X' => .{ 'X', 0x2d, true },
         '^' => .{ '6', 0x07, true },
         '_' => .{ 0xbd, 0x0c, true },
+        0x7f => .{ 0x08, 0x0e, false },
         else => return null,
     };
-    // LEFT_ALT_PRESSED and SHIFT_PRESSED
-    const state = @as(u8, if (alt) 0x02 else 0) | @as(u8, if (shift) 0x10 else 0);
+    // Windows gives Backspace the character BS, which becomes DEL as VT input.
+    const char: u8 = if (byte == 0x7f) 0x08 else byte;
+    const state: input_win32.Record.ControlKeyState = .{ .left_alt = alt, .shift = shift };
 
     // The press and the release, as ConPTY makes them from VT input.
     return try std.fmt.allocPrint(
         alloc,
-        "\x1b[{0};{1};{2};1;{3};1_\x1b[{0};{1};{2};0;{3};1_",
-        .{ vk, scan_code, char, state },
+        "{4s}\x1b[{0};{1};{2};1;{3};1_\x1b[{0};{1};{2};0;{3};1_",
+        .{ vk, scan_code, char, state.int(), rest },
     );
 }
 
@@ -565,14 +570,22 @@ test conptyHeldKey {
         .{ "\x1b", "\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_" },
         .{ "\x1b\x1b", "\x1b[0;0;27;1;2;1_\x1b[0;0;27;0;2;1_" },
         .{ "\x1b[", "\x1b[219;26;91;1;2;1_\x1b[219;26;91;0;2;1_" },
+        .{ "\x1b]", "\x1b[221;27;93;1;2;1_\x1b[221;27;93;0;2;1_" },
         .{ "\x1bO", "\x1b[79;24;79;1;18;1_\x1b[79;24;79;0;18;1_" },
+        .{ "\x1bP", "\x1b[80;25;80;1;18;1_\x1b[80;25;80;0;18;1_" },
+        .{ "\x1bX", "\x1b[88;45;88;1;18;1_\x1b[88;45;88;0;18;1_" },
+        .{ "\x1b^", "\x1b[54;7;94;1;18;1_\x1b[54;7;94;0;18;1_" },
+        .{ "\x1b_", "\x1b[189;12;95;1;18;1_\x1b[189;12;95;0;18;1_" },
+        .{ "\x1b\x7f", "\x1b[8;14;8;1;2;1_\x1b[8;14;8;0;2;1_" },
+        .{ "abc\x1b", "abc\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_" },
+        .{ "a\x1b[", "a\x1b[219;26;91;1;2;1_\x1b[219;26;91;0;2;1_" },
     }) |case| {
         const actual = (try conptyHeldKey(alloc, case[0])).?;
         defer alloc.free(actual);
         try testing.expectEqualStrings(case[1], actual);
     }
 
-    for ([_][]const u8{ "", "a", "[", "\x1bo", "\x1b[A", "\x1bOP" }) |data| {
+    for ([_][]const u8{ "", "a", "[", "\x7f", "a[", "\x1bo", "\x1b[A", "\x1bOP" }) |data| {
         try testing.expectEqual(null, try conptyHeldKey(alloc, data));
     }
 }
@@ -633,8 +646,9 @@ pub const ThreadData = struct {
     /// The write queue for the data stream.
     write_queue: xev.WriteQueue = .{},
 
-    /// Whether ConPTY holds back an ESC that comes alone. See conptyHeldKey.
-    conpty_holds_esc: bool = false,
+    /// Whether ConPTY got a key in win32-input-mode, and so holds back an ESC
+    /// that comes alone from then on. See conptyHeldKey.
+    conpty_got_win32_input: bool = false,
 
     /// This is used for both waiting for the process to exit and then
     /// subsequently to wait for the data_stream to close.
