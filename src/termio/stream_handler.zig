@@ -82,6 +82,10 @@ pub const StreamHandler = struct {
     /// transaction, if any.
     kitty_clipboard_write: ?*terminal.kitty.clipboard.WriteState = null,
 
+    /// Whether the console host behind ConPTY asked for keys in
+    /// win32-input-mode (mode 9001), and so understands them.
+    conpty_knows_win32_input: bool = false,
+
     /// This is set to true when a message was written to the termio
     /// mailbox. This can be used by callers to determine if they need
     /// to wake up the termio thread.
@@ -677,6 +681,15 @@ pub const StreamHandler = struct {
             return;
         }
 
+        // Paste events are OSC 5522 too, which doesn't get through to the
+        // program here (see ConptyInput in Exec.zig). Without the mode, a paste
+        // is still text.
+        if (comptime builtin.os.tag == .windows) {
+            if (mode == .kitty_paste_events and
+                enabled and
+                !self.conpty_knows_win32_input) return;
+        }
+
         // We first always set the raw mode on our mode state.
         self.terminal.modes.set(mode, enabled);
 
@@ -741,8 +754,18 @@ pub const StreamHandler = struct {
                 self.messageWriter(.{ .linefeed_mode = enabled });
             },
 
+            // Console hosts that don't know this mode pass it on when a program
+            // sets it, such as ssh to a newer Windows. One that does sets it
+            // when it starts, before anything could move the cursor.
             .win32_input => if (comptime builtin.os.tag == .windows) {
-                if (enabled) self.messageWriter(.{ .conpty_knows_win32_input = {} });
+                const cursor = &self.terminal.screens.active.cursor;
+                if (enabled and
+                    !self.conpty_knows_win32_input and
+                    cursor.x == 0 and cursor.y == 0)
+                {
+                    self.conpty_knows_win32_input = true;
+                    self.messageWriter(.{ .conpty_knows_win32_input = {} });
+                }
             },
 
             .in_band_size_reports => if (enabled) self.messageWriter(.{
@@ -2121,6 +2144,58 @@ test "kitty clipboard write: oversized text replies EFBIG" {
     // Teardown leaves no transaction that could be committed and
     // forwarded to the macOS clipboard path.
     try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+}
+
+test "win32-input-mode is only known from the console host" {
+    if (comptime builtin.os.tag != .windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+
+    var mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+    defer mailbox.deinit(testing.allocator);
+
+    var mutex: std.Io.Mutex = .init;
+    mutex.lockUncancelable(global.io());
+    defer mutex.unlock(global.io());
+
+    var term = try terminal.Terminal.init(
+        global.io(),
+        testing.allocator,
+        .{ .cols = 10, .rows = 10 },
+    );
+    defer term.deinit(testing.allocator);
+
+    var renderer_state: renderer.State = .{
+        .mutex = &mutex,
+        .terminal = &term,
+    };
+    var handler: StreamHandler = undefined;
+    handler.alloc = testing.allocator;
+    handler.terminal = &term;
+    handler.termio_mailbox = &mailbox;
+    handler.renderer_state = &renderer_state;
+    handler.conpty_knows_win32_input = false;
+
+    // A program asks for it, and the console host passes that on.
+    try term.printString("$ ssh");
+    try handler.setMode(.win32_input, true);
+    try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+
+    // Paste events couldn't get through, so pastes stay text.
+    try handler.setMode(.kitty_paste_events, true);
+    try testing.expect(!term.modes.get(.kitty_paste_events));
+
+    // The console host asks for it when it starts.
+    term.fullReset();
+    try handler.setMode(.win32_input, true);
+    try testing.expect(mailbox.spsc.queue.pop(global.io()).? == .conpty_knows_win32_input);
+
+    // It still knows the keys after a reset.
+    term.fullReset();
+    try handler.setMode(.kitty_paste_events, true);
+    try testing.expect(term.modes.get(.kitty_paste_events));
+    try handler.setMode(.kitty_paste_events, false);
+    try testing.expect(!term.modes.get(.kitty_paste_events));
 }
 
 test "tmux active_window notification is handled" {

@@ -487,6 +487,7 @@ fn nextChunk(buf: []u8, data: []const u8, linefeed: bool) Chunk {
 
 const Chunk = struct { read: usize, written: usize };
 
+/// Like nextChunk, but ends wherever the buffer is full.
 fn fillChunk(buf: []u8, data: []const u8, linefeed: bool) Chunk {
     // Fast
     if (!linefeed) {
@@ -567,9 +568,10 @@ test "nextChunk with other input" {
 
 /// Decides which input ConPTY gets in win32-input-mode.
 const ConptyInput = struct {
-    /// Whether the console host ever set mode 9001, and so understands keys in
-    /// win32-input-mode. It does until it exits, even if the mode of the
-    /// terminal gets reset. Windows 10 has hosts that don't.
+    /// Whether the console host set mode 9001 when it started, and so
+    /// understands keys in win32-input-mode. It does until it exits, even if
+    /// the mode of the terminal gets reset. Windows 10 probably has hosts that
+    /// don't.
     knows_win32_input: bool = false,
 
     /// Whether ConPTY got a key in win32-input-mode, and so holds back an ESC

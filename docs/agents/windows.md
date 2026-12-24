@@ -58,5 +58,5 @@ window station.
 ConPTY drops every OSC that the terminal writes to it. `Exec.zig` gets the
 replies to OSC 5522 through as win32-input-mode keys, but only if the console
 host asked for them with mode 9001. Older hosts would type them as text, so
-programs get no reply there. ConPTY also drops the request to read with OSC 52
-(`?`), so that can't work.
+programs get no reply there, and a paste stays text even if they set mode 5522.
+ConPTY also drops the request to read with OSC 52 (`?`), so that can't work.
