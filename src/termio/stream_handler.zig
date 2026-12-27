@@ -2151,51 +2151,74 @@ test "win32-input-mode is only known from the console host" {
 
     const testing = std.testing;
 
-    var mailbox = try termio.Mailbox.initSPSC(testing.allocator);
-    defer mailbox.deinit(testing.allocator);
+    const Case = struct { output: []const u8, after_reset: []const u8 = "", known: bool };
+    for ([_]Case{
+        // What console hosts send when they start, older ones first.
+        .{ .output = "\x1b[?9001h", .known = true },
+        .{ .output = "\x1b[2J\x1b[H\x1b[c\x1b[?1004h\x1b[?9001h", .known = true },
+        .{ .output = "\x1b[?9001h$ ", .known = true },
+        // A program sets it, and a host that doesn't know it passes that on.
+        .{ .output = "$ ssh\x1b[?9001h", .known = false },
+        .{ .output = "$ cls\x1b[2J\x1b[H\x1b[?9001h", .known = false },
+        .{ .output = "\u{d55c}\x1b[2J\x1b[H\x1b[?9001h", .known = false },
+        .{ .output = "$ ", .after_reset = "\x1b[?9001h", .known = false },
+    }) |case| {
+        errdefer std.debug.print("output: {f}\n", .{std.zig.fmtString(case.output)});
 
-    var mutex: std.Io.Mutex = .init;
-    mutex.lockUncancelable(global.io());
-    defer mutex.unlock(global.io());
+        var mailbox = try termio.Mailbox.initSPSC(testing.allocator);
+        defer mailbox.deinit(testing.allocator);
 
-    var term = try terminal.Terminal.init(
-        global.io(),
-        testing.allocator,
-        .{ .cols = 10, .rows = 10 },
-    );
-    defer term.deinit(testing.allocator);
+        var mutex: std.Io.Mutex = .init;
+        mutex.lockUncancelable(global.io());
+        defer mutex.unlock(global.io());
 
-    var renderer_state: renderer.State = .{
-        .mutex = &mutex,
-        .terminal = &term,
-    };
-    var handler: StreamHandler = undefined;
-    handler.alloc = testing.allocator;
-    handler.terminal = &term;
-    handler.termio_mailbox = &mailbox;
-    handler.renderer_state = &renderer_state;
-    handler.conpty_knows_win32_input = false;
+        var term = try terminal.Terminal.init(
+            global.io(),
+            testing.allocator,
+            .{ .cols = 10, .rows = 10 },
+        );
+        defer term.deinit(testing.allocator);
 
-    // A program asks for it, and the console host passes that on.
-    try term.printString("$ ssh");
-    try handler.setMode(.win32_input, true);
-    try testing.expect(mailbox.spsc.queue.pop(global.io()) == null);
+        var renderer_state: renderer.State = .{
+            .mutex = &mutex,
+            .terminal = &term,
+        };
+        var stream: StreamHandler.Stream = .init(.{
+            .allocator = testing.allocator,
+            .handler = .{
+                .alloc = testing.allocator,
+                .terminal = &term,
+                .termio_mailbox = &mailbox,
+                .surface_mailbox = undefined,
+                .renderer_state = &renderer_state,
+                .renderer_mailbox = undefined,
+                .renderer_wakeup = undefined,
+                .enquiry_response = "",
+                .osc_color_report_format = .none,
+                .clipboard_write = .allow,
+                .clipboard_write_limit = 0,
+                .xt_checksum_report = false,
+            },
+        });
+        defer stream.deinit();
+        stream.nextSlice(case.output);
 
-    // Paste events couldn't get through, so pastes stay text.
-    try handler.setMode(.kitty_paste_events, true);
-    try testing.expect(!term.modes.get(.kitty_paste_events));
+        // The user can reset the terminal, which the console host never sees.
+        term.fullReset();
+        stream.nextSlice(case.after_reset);
 
-    // The console host asks for it when it starts.
-    term.fullReset();
-    try handler.setMode(.win32_input, true);
-    try testing.expect(mailbox.spsc.queue.pop(global.io()).? == .conpty_knows_win32_input);
+        // Paste events only get through to the program if the host knows the
+        // keys. Otherwise pastes stay text.
+        stream.nextSlice("\x1b[?5522h");
+        try testing.expectEqual(case.known, term.modes.get(.kitty_paste_events));
 
-    // It still knows the keys after a reset.
-    term.fullReset();
-    try handler.setMode(.kitty_paste_events, true);
-    try testing.expect(term.modes.get(.kitty_paste_events));
-    try handler.setMode(.kitty_paste_events, false);
-    try testing.expect(!term.modes.get(.kitty_paste_events));
+        var told = false;
+        while (mailbox.spsc.queue.pop(global.io())) |msg| {
+            if (msg == .conpty_knows_win32_input) told = true;
+            msg.deinit();
+        }
+        try testing.expectEqual(case.known, told);
+    }
 }
 
 test "tmux active_window notification is handled" {
