@@ -86,6 +86,9 @@ pub const StreamHandler = struct {
     /// win32-input-mode (mode 9001), and so understands them.
     conpty_knows_win32_input: bool = false,
 
+    /// Whether anything was printed yet. Only kept on Windows.
+    printed: bool = false,
+
     /// This is set to true when a message was written to the termio
     /// mailbox. This can be used by callers to determine if they need
     /// to wake up the termio thread.
@@ -197,6 +200,7 @@ pub const StreamHandler = struct {
 
     /// The stream's hook for runs it knows are printable ASCII.
     pub fn vtPrintAscii(self: *StreamHandler, bytes: []const u8) void {
+        if (comptime builtin.os.tag == .windows) self.printed = true;
         self.terminal.printSliceAscii(bytes) catch |err| vtFailed(.print_slice, err);
     }
 
@@ -228,10 +232,12 @@ pub const StreamHandler = struct {
         switch (action) {
             .print => {
                 @branchHint(.likely);
+                if (comptime builtin.os.tag == .windows) self.printed = true;
                 try self.terminal.print(value.cp);
             },
             .print_slice => {
                 @branchHint(.likely);
+                if (comptime builtin.os.tag == .windows) self.printed = true;
                 try self.terminal.printSlice(value.cps);
             },
             .print_repeat => try self.terminal.printRepeat(value),
@@ -756,13 +762,9 @@ pub const StreamHandler = struct {
 
             // Console hosts that don't know this mode pass it on when a program
             // sets it, such as ssh to a newer Windows. One that does sets it
-            // when it starts, before anything could move the cursor.
+            // when it starts, before a program can print anything.
             .win32_input => if (comptime builtin.os.tag == .windows) {
-                const cursor = &self.terminal.screens.active.cursor;
-                if (enabled and
-                    !self.conpty_knows_win32_input and
-                    cursor.x == 0 and cursor.y == 0)
-                {
+                if (enabled and !self.conpty_knows_win32_input and !self.printed) {
                     self.conpty_knows_win32_input = true;
                     self.messageWriter(.{ .conpty_knows_win32_input = {} });
                 }
