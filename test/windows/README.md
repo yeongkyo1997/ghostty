@@ -64,6 +64,11 @@ Selects, scrolls, and clicks in a real Ghostty window, and checks what a
 program gets and the shape of the cursor. The top of the file says how to run
 it and what it can't check.
 
+## resize.py
+
+Changes the height, the font size, and fullscreen of a real Ghostty window, and
+checks that all lines are still there. The top of the file says how to run it.
+
 ## ime.py
 
 Types Hangul with the Microsoft Korean IME in a real Ghostty window. This takes
