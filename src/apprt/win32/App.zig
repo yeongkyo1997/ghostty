@@ -286,8 +286,10 @@ pub fn performAction(
                 };
                 return true;
             },
-            // The core and its renderer have applied it already.
-            .surface => return false,
+            .surface => |surface| {
+                surface.rt_surface.configChanged();
+                return true;
+            },
         },
 
         // This is also true for a link that is refused, because the core would

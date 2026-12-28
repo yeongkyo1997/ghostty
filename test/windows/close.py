@@ -115,6 +115,11 @@ class Closer:
     def title_bar(self):
         user32.PostMessageW(self.window.hwnd, WM_SYSCOMMAND, SC_CLOSE, 0)
 
+    def behind_dialog(self):
+        """Ask to close the window like another program would. Windows drops
+        what the title bar sends while a dialog disables the window."""
+        user32.PostMessageW(self.window.hwnd, WM_CLOSE, 0, 0)
+
     def alt_f4(self):
         self.press(F4, ALT, WM_SYSKEYDOWN)
 

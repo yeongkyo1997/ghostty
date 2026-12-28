@@ -38,13 +38,17 @@ title: ?[:0]const u8 = null,
 
 dialog: Dialog = .{},
 
-/// The shell exited while a dialog was open, so the window has to close once
-/// the dialog is gone.
-close_after_dialog: bool = false,
+/// What to handle once the open dialog is gone. Only clipboard dialogs give way
+/// to a request to close the window.
+after_dialog: enum { nothing, close_requested, shell_exited } = .nothing,
 
 /// The clipboard request that the user is being asked about, or will be once
 /// the message for it arrives.
 confirmation: ?Confirmation = null,
+
+/// How many times in a row the user denied a program access to the clipboard,
+/// up to `max_denials`. Reloading the configuration resets this.
+denials: u8 = 0,
 
 /// The errors in the configuration still have to be shown.
 config_errors_pending: bool = false,
@@ -86,6 +90,11 @@ windowed: ?struct {
 } = null,
 
 core_surface: CoreSurface,
+
+/// After this many denials in a row, programs can't ask for access to the
+/// clipboard anymore. Without a limit, a program could ask again and again, and
+/// the user would never get to the window behind the dialog.
+const max_denials = 3;
 
 /// What it takes to press a dead key again.
 const DeadKey = struct {
@@ -881,7 +890,19 @@ fn tryPost(self: *Self, msg: windows.UINT) error{PostFailed}!void {
 
 /// The user wants to close the window. This may destroy the surface.
 fn closeRequested(self: *Self) void {
+    if (self.confirmation != null) {
+        // `confirmClipboard` closes the window once it is done.
+        if (self.after_dialog == .nothing) self.after_dialog = .close_requested;
+        self.dialog.cancel();
+        return;
+    }
     if (self.isAsking()) return;
+    self.closeWindow();
+}
+
+/// Close the window, after asking the user if that is needed. This may destroy
+/// the surface.
+fn closeWindow(self: *Self) void {
     if (self.core_surface.needsConfirmQuit()) {
         switch (self.ask(.{
             .title = L("Close Window?"),
@@ -901,7 +922,7 @@ fn closeRequested(self: *Self) void {
 fn shellExited(self: *Self) void {
     if (self.dialog.isOpen()) {
         // What opened the dialog still needs the surface to handle the answer.
-        self.close_after_dialog = true;
+        self.after_dialog = .shell_exited;
         self.dialog.cancel();
         return;
     }
@@ -924,9 +945,13 @@ fn ask(self: *Self, options: Dialog.Options) Dialog.Response {
         _ = user32.ShowWindow(self.hwnd, windows.SW_RESTORE);
     }
     const response = self.dialog.show(self.hwnd, options);
-    if (self.close_after_dialog) self.post(App.WM_SHELL_EXITED);
+    if (self.after_dialog == .shell_exited) self.post(App.WM_SHELL_EXITED);
     if (self.config_errors_pending) self.requestConfigErrors();
     return response;
+}
+
+pub fn configChanged(self: *Self) void {
+    self.denials = 0;
 }
 
 /// Show the errors in the configuration as soon as no other dialog is in the
@@ -1073,8 +1098,9 @@ fn completeClipboardRequest(
 }
 
 /// Ask the user about a clipboard request once the core has returned. If
-/// something else is being asked, this denies the request instead, so that a
-/// program can't pile up dialogs. This consumes the request.
+/// something else is being asked, or the user denied the last `max_denials`
+/// requests of programs, this denies the request instead, so that a program
+/// can't pile up dialogs. This consumes the request.
 fn requestConfirmation(
     self: *Self,
     request: apprt.ClipboardRequest,
@@ -1082,6 +1108,12 @@ fn requestConfirmation(
 ) void {
     if (self.isAsking()) {
         log.info("denying a clipboard request because the user is already being asked", .{});
+        self.core_surface.denyClipboardRequest(request);
+        return;
+    }
+    // Only the user pastes.
+    if (request != .paste and self.denials >= max_denials) {
+        log.info("denying a clipboard request because the user denied the last ones", .{});
         self.core_surface.denyClipboardRequest(request);
         return;
     }
@@ -1116,8 +1148,20 @@ fn scheduleConfirmation(
     };
 }
 
-/// Ask the user about the clipboard request that waits for it.
+/// Ask the user about the clipboard request that waits for it. This may destroy
+/// the surface.
 fn confirmClipboard(self: *Self) void {
+    self.answerClipboard();
+
+    // This must not wait for another message, because a program could ask again
+    // before it arrives.
+    if (self.after_dialog == .close_requested) {
+        self.after_dialog = .nothing;
+        self.closeWindow();
+    }
+}
+
+fn answerClipboard(self: *Self) void {
     const confirmation = if (self.confirmation) |*v| v else return;
     defer {
         confirmation.arena.deinit();
@@ -1126,9 +1170,16 @@ fn confirmClipboard(self: *Self) void {
     const request = confirmation.request;
     const surface = &self.core_surface;
 
-    const response = self.askClipboard(confirmation) catch |err| response: {
-        log.warn("failed to ask about a clipboard request err={}", .{err});
-        break :response Dialog.Response{ .answer = .cancel };
+    const response: Dialog.Response = if (self.after_dialog == .close_requested)
+        .{ .answer = .cancel }
+    else
+        self.askClipboard(confirmation) catch |err| response: {
+            log.warn("failed to ask about a clipboard request err={}", .{err});
+            break :response .{ .answer = .cancel };
+        };
+    if (request != .paste and response.by_user) self.denials = switch (response.answer) {
+        .accept => 0,
+        .cancel => self.denials + 1,
     };
     switch (response.answer) {
         .accept => {

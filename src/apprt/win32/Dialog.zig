@@ -45,7 +45,12 @@ pub const Options = struct {
 pub const Response = struct {
     answer: Answer,
 
-    /// Whether the user checked the checkbox, regardless of the answer.
+    /// Whether the user gave the answer. Otherwise the dialog was canceled with
+    /// `cancel` or couldn't be shown.
+    by_user: bool = false,
+
+    /// Whether the user answered with the checkbox checked, regardless of the
+    /// answer.
     remember: bool = false,
 };
 
@@ -86,9 +91,12 @@ pub fn show(self: *Dialog, parent: windows.HWND, options: Options) Response {
         log.err("failed to show a dialog hresult=0x{x}", .{@as(u32, @bitCast(result))});
         return .{ .answer = .cancel };
     }
+    const answer: Answer = if (button == @backingInt(Answer.accept)) .accept else .cancel;
+    const by_user = answer == .accept or self.state != .canceled;
     return .{
-        .answer = if (button == @backingInt(Answer.accept)) .accept else .cancel,
-        .remember = remember.toBool(),
+        .answer = answer,
+        .by_user = by_user,
+        .remember = by_user and remember.toBool(),
     };
 }
 
