@@ -1,4 +1,4 @@
-"""Resizes a real Ghostty window on Windows and checks that no line gets lost.
+"""Resizes a real Ghostty window on Windows and checks the scrollback.
 
     zig build -Dapp-runtime=win32
     python test/windows/resize.py [ghostty.exe]
@@ -8,8 +8,8 @@ change of the size. That must not overwrite lines that are only in the
 scrollback of Ghostty. Only the standard library is needed. Exits with 1 if a
 check failed.
 
-This runs in a window station of its own like clipboard.py, because it copies
-everything to see it.
+This runs on a hidden desktop like keys.py. Ghostty writes everything to a file
+to see it, so the clipboard isn't needed.
 """
 
 import argparse
@@ -48,14 +48,16 @@ class Test(clipboard.Test):
         self.print("\x1b[2J\x1b[3J\x1b[H" + "".join(f"{line}\r\n" for line in LINES))
 
     def has(self, name, expected):
-        clipboard.put("nothing")
-        self.closer.press(clipboard.A, CTRL_SHIFT)
-        self.closer.press(clipboard.C, CTRL_SHIFT)
-        keys.wait_for(lambda: clipboard.get_text() != "nothing", 1)
-        actual = clipboard.get_text().split()
+        self.window.typed()
+        self.closer.press(clipboard.G, CTRL_SHIFT)
+        path = self.window.typed()
+        with open(path, encoding="utf-8") as f:
+            actual = f.read().split()
         missing = [line for line in expected if line not in actual]
+        twice = sorted({line for line in actual if actual.count(line) > 1})
         self.checks.report(name, actual == expected,
-                           f": {len(missing)} missing {missing}, {len(actual)} lines in all")
+                           f": {len(missing)} missing {missing}, "
+                           f"{len(twice)} more than once {twice}, {len(actual)} lines in all")
 
     def keeps_lines(self, name, resize):
         """The next output has to follow the last line too, which it only does
@@ -67,11 +69,20 @@ class Test(clipboard.Test):
         self.print("after\r\n")
         self.has(f"output after {name} follows them", LINES + ["after"])
 
+    def in_alternate_screen(self, *heights):
+        """Like in vim. ConPTY only resizes its main screen when the program
+        leaves the alternate screen."""
+        self.print("\x1b[?1049h")
+        for height in heights:
+            self.height(height)
+        self.print("\x1b[?1049l")
+        time.sleep(0.5)
+
 
 def main(exe):
     user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
     checks = keys.Checks(None, False)
-    with clipboard.open_window(exe) as window:
+    with clipboard.open_window(exe, "--keybind=ctrl+shift+g=write_screen_file:paste") as window:
         test = Test(window, checks)
         test.keeps_lines("600 to 900 pixels", lambda: test.height(900))
         test.keeps_lines("600 to 1000 pixels", lambda: test.height(1000))
@@ -79,6 +90,10 @@ def main(exe):
                          lambda: (test.height(900), test.height(600)))
         test.keeps_lines("600 to 400 to 900 pixels",
                          lambda: (test.height(400), test.height(900)))
+        for heights in ((400, 600), (400,), (900,), (400, 900)):
+            name = " to ".join(map(str, (600,) + heights))
+            test.keeps_lines(f"{name} pixels in the alternate screen",
+                             lambda: test.in_alternate_screen(*heights))
         test.keeps_lines("a smaller font", lambda: test.press(MINUS, CTRL, 4))
         test.press(ZERO, CTRL)
         test.keeps_lines("fullscreen", lambda: test.press(ENTER, CTRL))
@@ -96,4 +111,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Resizes a real Ghostty window.")
     parser.add_argument("exe", nargs="?", default="zig-out/bin/ghostty.exe")
     options = parser.parse_args()
-    sys.exit(keys.on_own_desktop(__file__, os.path.abspath(options.exe), own_clipboard=True))
+    sys.exit(keys.on_own_desktop(__file__, os.path.abspath(options.exe)))

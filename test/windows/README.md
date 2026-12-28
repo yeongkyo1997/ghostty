@@ -66,8 +66,9 @@ it and what it can't check.
 
 ## resize.py
 
-Changes the height, the font size, and fullscreen of a real Ghostty window, and
-checks that all lines are still there. The top of the file says how to run it.
+Changes the height, the font size, and fullscreen of a real Ghostty window, also
+in the alternate screen, and checks that each line is still there once. The top
+of the file says how to run it.
 
 ## ime.py
 
