@@ -101,6 +101,42 @@ pub fn remove(
     }
 }
 
+/// Replace an initialized screen with a new one. If this fails, the old
+/// screen stays.
+pub fn replace(
+    self: *ScreenSet,
+    io: std.Io,
+    alloc: Allocator,
+    key: Key,
+    opts: Screen.Options,
+) Allocator.Error!*Screen {
+    const screen = try alloc.create(Screen);
+    errdefer alloc.destroy(screen);
+    screen.* = try .init(io, alloc, opts);
+    self.put(alloc, key, screen);
+    return screen;
+}
+
+/// Make the alternate screen the primary one, and destroy the old primary
+/// screen. This needs no memory. The alternate screen must be initialized.
+pub fn promoteAlternate(self: *ScreenSet, alloc: Allocator) *Screen {
+    const screen = self.all.fetchRemove(.alternate).?;
+    self.generations.put(.alternate, self.generation(.alternate) +% 1);
+    self.put(alloc, .primary, screen);
+    self.switchTo(.primary);
+    return screen;
+}
+
+/// Destroy the screen with the key and put another one in its place.
+fn put(self: *ScreenSet, alloc: Allocator, key: Key, screen: *Screen) void {
+    const old = self.all.get(key).?;
+    self.all.put(key, screen);
+    self.generations.put(key, self.generation(key) +% 1);
+    if (self.active == old) self.active = screen;
+    old.deinit();
+    alloc.destroy(old);
+}
+
 /// Switch the active screen to the given key. Requires that the
 /// screen is initialized.
 pub fn switchTo(self: *ScreenSet, key: Key) void {

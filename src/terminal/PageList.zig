@@ -1321,7 +1321,10 @@ pub const Resize = struct {
 /// Resize
 /// TODO: docs
 pub fn resize(self: *PageList, opts: Resize) Allocator.Error!void {
-    defer self.assertIntegrity();
+    // A reflow that fails halfway leaves a broken state, so don't check that.
+    var failed = false;
+    defer if (!failed) self.assertIntegrity();
+    errdefer failed = true;
 
     // Resizing forces all nodes to be decompressed today so we need to
     // reschedule compression.
