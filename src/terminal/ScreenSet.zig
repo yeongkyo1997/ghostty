@@ -101,6 +101,19 @@ pub fn remove(
     }
 }
 
+/// Make the alternate screen the primary one, and destroy the old primary
+/// screen. This needs no memory. The alternate screen must be initialized.
+pub fn promoteAlternate(self: *ScreenSet, alloc: Allocator) *Screen {
+    const screen = self.all.fetchRemove(.alternate).?;
+    self.generations.put(.alternate, self.generation(.alternate) +% 1);
+    const old = self.all.fetchPut(.primary, screen).?;
+    self.generations.put(.primary, self.generation(.primary) +% 1);
+    self.switchTo(.primary);
+    old.deinit();
+    alloc.destroy(old);
+    return screen;
+}
+
 /// Switch the active screen to the given key. Requires that the
 /// screen is initialized.
 pub fn switchTo(self: *ScreenSet, key: Key) void {

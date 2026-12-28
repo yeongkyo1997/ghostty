@@ -2141,13 +2141,18 @@ const resize_tw = tripwire.module(enum {
 }, resize);
 
 /// Resize the screen. The rows or cols can be bigger or smaller. If this
-/// returns an error, the screen is unchanged.
+/// returns an error, the screen may be broken, and can only be reset or
+/// deinitialized.
 pub inline fn resize(
     self: *Screen,
     opts: Resize,
 ) Allocator.Error!void {
     const tw = resize_tw;
-    defer self.assertIntegrity();
+
+    // A resize that fails halfway leaves a broken state, so don't check that.
+    var failed = false;
+    defer if (!failed) self.assertIntegrity();
+    errdefer failed = true;
 
     // We need to insert a tracked pin for our saved cursor so we can
     // modify its X/Y for reflow. Do this before changing any state since

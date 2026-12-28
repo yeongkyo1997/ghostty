@@ -73,6 +73,14 @@ pub fn initTerminal(self: *Exec, term: *terminal.Terminal) void {
         log.warn("error setting initial pwd err={}", .{err});
     };
 
+    // ConPTY has no scrollback, so after a resize it would draw its screen
+    // over the rows that we pull out of ours. It also leaves its main screen
+    // at the old size while the alternate screen is active.
+    if (comptime builtin.target.os.tag == .windows) {
+        term.flags.resize_pull_scrollback = false;
+        term.flags.resize_defer_primary = true;
+    }
+
     // Setup our initial grid/screen size from the terminal. This
     // can't fail because the pty should not exist at this point.
     self.resize(.{

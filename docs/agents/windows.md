@@ -12,6 +12,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | `python test/windows/clipboard.py` | 1 min | After building, for any change to the clipboard or its dialogs. Leaves the clipboard of the user alone. Fails with "access denied" while the screen is locked |
 | `python test/windows/config.py` | 30 s | After building, for any change to reloading the configuration or to dialogs |
 | `python test/windows/mouse.py` | 40 s | After building, for any change to the mouse. Has the limits of `clipboard.py`, so don't run both at a time |
+| `python test/windows/resize.py` | 1 min | After building, for any change to the size of the window or the terminal |
 | `python test/windows/ime.py` | 15 s | After building, for any change to input methods. Types on the user's desktop, so ask the user first |
 | `zig build test -Dapp-runtime=win32 --summary failures > <file> 2>&1` | over 10 min | Once at the end, in the background. The output is over 1 MB, so search the file for `^error: '` |
 | `zig fmt --check --exclude zig-pkg .` | seconds | Before committing. CI checks it |
@@ -29,6 +30,14 @@ dispatches messages then re-enters `wndProc`, which deadlocks once it calls the
 core. Post a message to the window and make the call from there, or make it on a
 thread without a window. `Dialog.zig` does the first, `clipboard.zig` and
 `link.zig` the second.
+
+## Resizing
+
+ConPTY has no scrollback, and draws its screen again after a resize. In the
+alternate screen of mode 1049, it resizes its main screen only when the program
+leaves. It passes modes 47 and 1047 through and resizes at once. The flags
+`resize_pull_scrollback` and `resize_defer_primary` of the terminal follow
+this, and `resize.py` checks all three modes.
 
 ## Keyboard input
 

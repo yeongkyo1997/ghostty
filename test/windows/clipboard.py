@@ -67,6 +67,16 @@ for library, name, restype, argtypes in [
 CF_HTML = user32.RegisterClipboardFormatW("HTML Format")
 
 
+def when_free(function, *args):
+    """Call the function again while another program, such as a virus scanner,
+    has the file open."""
+    while True:
+        try:
+            return function(*args)
+        except PermissionError:
+            time.sleep(0.02)
+
+
 def shell(path):
     """Runs in the terminal: write the input to a file, and print what is in
     another file each time that it appears, until told to exit."""
@@ -87,11 +97,11 @@ def shell(path):
     threading.Thread(target=read, daemon=True).start()
     while not os.path.exists(path + ".exit"):
         if os.path.exists(path + ".print"):
-            with open(path + ".print", "rb") as f:
+            with when_free(open, path + ".print", "rb") as f:
                 data = f.read()
             sys.stdout.buffer.write(data)
             sys.stdout.buffer.flush()
-            os.remove(path + ".print")
+            when_free(os.remove, path + ".print")
         time.sleep(0.02)
 
 
