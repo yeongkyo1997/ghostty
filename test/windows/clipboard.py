@@ -36,6 +36,7 @@ CF_TEXT, CF_UNICODETEXT = 1, 13
 # Virtual key, scan code
 A, C, H, V = (0x41, 0x1E), (0x43, 0x2E), (0x48, 0x23), (0x56, 0x2F)
 G, O, BACKSPACE, BRACKET = (0x47, 0x22), (0x4F, 0x18), (0x08, 0x0E), (0xDB, 0x1A)
+COMMA = (0xBC, 0x33)
 
 # What GetKeyState says is held: the key and its left version
 SHIFT = (0x10, 0xA0)
@@ -79,7 +80,8 @@ def when_free(function, *args):
 
 def shell(path):
     """Runs in the terminal: write the input to a file, and print what is in
-    another file each time that it appears, until told to exit."""
+    another file each time that it appears, until told to exit. A third file is
+    printed over and over while it exists."""
     kernel32.GetStdHandle.restype = w.HANDLE
     kernel32.SetConsoleMode.argtypes = [w.HANDLE, w.DWORD]
     kernel32.ReadConsoleW.argtypes = [w.HANDLE, c.c_void_p, w.DWORD, c.c_void_p, c.c_void_p]
@@ -102,7 +104,13 @@ def shell(path):
             sys.stdout.buffer.write(data)
             sys.stdout.buffer.flush()
             when_free(os.remove, path + ".print")
-        time.sleep(0.02)
+        if os.path.exists(path + ".repeat"):
+            with when_free(open, path + ".repeat", "rb") as f:
+                sys.stdout.buffer.write(f.read())
+            sys.stdout.buffer.flush()
+            time.sleep(0.005)
+        else:
+            time.sleep(0.02)
 
 
 @contextmanager
@@ -220,11 +228,13 @@ class Test:
         self.closer = close.Closer(window)
         window.typed()
 
-    def print(self, text, wait=True):
-        path = self.window.output + ".print"
+    def print(self, text, wait=True, repeat=False):
+        path = self.window.output + (".repeat" if repeat else ".print")
         with open(path + ".new", "wb") as f:
             f.write(text.encode() if isinstance(text, str) else text)
         os.replace(path + ".new", path)
+        if repeat:
+            return
         if not wait:
             return
         if not keys.wait_for(lambda: not os.path.exists(path), 5):
@@ -254,6 +264,12 @@ class Test:
         else:
             self.closer.answer(0x0D)
         if not self.closer.dialog_gone():
+            raise RuntimeError("the dialog stays open")
+
+    def answer_next(self, dialog):
+        """Cancel a dialog that another one may follow at once."""
+        user32.PostMessageW(dialog, close.TDM_CLICK_BUTTON, 2, 0)
+        if not keys.wait_for(lambda: dialog not in close.dialogs(self.window), 5):
             raise RuntimeError("the dialog stays open")
 
     def equal(self, name, actual, expected):
@@ -421,12 +437,9 @@ def asks(test):
     test.print(osc5522("type=read", LIST))
     test.checks.report("OSC 5522 list works behind the dialog",
                        "status=DONE" in test.window.typed())
-    test.closer.title_bar()
-    time.sleep(0.3)
     test.equal("only one dialog at a time", close.dialogs(test.window), [dialog])
     test.answer(dialog, accept=False)
     test.typed("Enter denies OSC 5522 read", denied)
-    test.not_asked("closing the window behind the dialog")
     test.print(osc5522("type=read", TEXT) * 2)
     test.answer(test.asked("two OSC 5522 reads", *ACCESS), accept=True)
     test.typed("the first is allowed and the second is denied", denied + data)
@@ -502,6 +515,117 @@ def denies_and_exits(test):
     test.checks.report("the shell exits behind the dialog", code == 0, f": exit code {code}")
 
 
+READ, DENIED = osc5522("type=read", TEXT), osc5522("type=read:status=EPERM")
+
+
+def denies_in_a_row(test):
+    """After three denials in a row, a program can't ask anymore."""
+    put("a\r\nb")
+    test.print(READ)
+    dialog = test.asked("a read", *ACCESS)
+    test.print(READ * 3)
+    test.answer(dialog, accept=False)
+    for accept in (False, True, False, False):
+        test.print(READ)
+        test.answer(test.asked("a read before the third denial in a row", *ACCESS), accept)
+    test.paste()
+    test.answer(test.asked("an unsafe paste between denials", *PASTE), accept=True)
+    test.paste()
+    test.answer(test.asked("an unsafe paste to cancel", *PASTE), accept=False)
+    test.window.typed()
+    test.print(osc52("c", b64("new")))
+    test.answer(test.asked("a write before the third denial", *ACCESS), accept=False)
+
+    test.print(READ)
+    test.not_asked("a read after three denials")
+    test.typed("a read after three denials is denied", DENIED)
+    test.print(kitty_write([("text/plain", "new")]))
+    test.not_asked("OSC 5522 write after three denials")
+    test.typed("OSC 5522 write after three denials is denied",
+               osc5522("type=write:status=EPERM"))
+    test.print(osc52("c", b64("new")))
+    test.not_asked("OSC 52 write after three denials")
+    test.on_clipboard("nothing was written", "a\r\nb")
+    test.print(osc5522("type=read", LIST))
+    test.checks.report("OSC 5522 list still works", "status=DONE" in test.window.typed())
+    test.paste()
+    test.answer(test.asked("an unsafe paste after three denials", *PASTE), accept=False)
+
+    test.closer.press(COMMA, CTRL_SHIFT)
+    test.print(READ)
+    test.answer(test.asked("a read after reloading the configuration", *ACCESS), accept=False)
+
+
+def denies_a_loop(test):
+    """A program that never stops asking can't keep the user from closing."""
+    put("secret")
+    test.print(READ, repeat=True)
+    for _ in range(3):
+        test.answer_next(test.asked("a program in a loop", *ACCESS))
+    test.not_asked("the loop after three denials")
+    test.checks.report("the window is enabled again",
+                       user32.IsWindowEnabled(test.window.hwnd))
+    test.closer.title_bar()
+    code = test.closer.exited()
+    test.checks.report("the window closes despite the loop", code == 0, f": exit code {code}")
+
+
+def closes_behind(test):
+    """Closing cancels a clipboard dialog and then asks as usual."""
+    put("a\r\nb")
+    for name, ask, buttons, reply in [
+        ("a read", lambda: test.print(READ), ACCESS, DENIED),
+        ("an unsafe paste", test.paste, PASTE, ""),
+    ]:
+        ask()
+        test.asked(name, *buttons)
+        test.closer.behind_dialog()
+        time.sleep(0.3)
+        dialog = test.asked(f"closing behind {name}", "Close", "Cancel")
+        test.typed(f"closing denies {name}", reply)
+        test.closer.behind_dialog()
+        time.sleep(0.3)
+        test.equal("closing twice asks once", close.dialogs(test.window), [dialog])
+        test.closer.answer(0x1B)
+        test.checks.report(f"closing behind {name} is canceled",
+                           test.closer.dialog_gone() and test.closer.stays_open())
+
+    test.print(osc52("c", b64("new")))
+    dialog = test.asked("OSC 52 write", *ACCESS)
+    user32.PostMessageW(dialog, TDM_CLICK_VERIFICATION, 1, 0)
+    time.sleep(0.3)
+    test.closer.behind_dialog()
+    time.sleep(0.3)
+    test.answer_next(test.asked("closing behind OSC 52 write", "Close", "Cancel"))
+    test.print(osc52("c", b64("new")))
+    test.answer(test.asked("OSC 52 write, as the checkbox wasn't an answer", *ACCESS), accept=True)
+
+    # These denials aren't the user's, so the program can still ask.
+    test.print(READ, repeat=True)
+    for _ in range(4):
+        test.asked("a program in a loop", *ACCESS)
+        test.closer.behind_dialog()
+        time.sleep(0.3)
+        dialog = test.asked("closing despite the loop", "Close", "Cancel")
+        test.answer_next(dialog)
+    test.asked("the loop after closing was canceled", *ACCESS)
+    test.closer.behind_dialog()
+    time.sleep(0.3)
+    test.asked("closing for good", "Close", "Cancel")
+    test.closer.answer(0x0D)
+    code = test.closer.exited()
+    test.checks.report("the window closes", code == 0, f": exit code {code}")
+
+
+def closes_at_once(test):
+    put("secret")
+    test.print(READ, repeat=True)
+    test.asked("a read before closing", *ACCESS)
+    test.closer.behind_dialog()
+    code = test.closer.exited()
+    test.checks.report("the window closes without asking", code == 0, f": exit code {code}")
+
+
 def main(exe):
     checks = keys.Checks(None, False)
     bindings = ("--keybind=ctrl+shift+h=text:\\x1b\\x1b",
@@ -514,6 +638,10 @@ def main(exe):
         (asks,),
         (asks_to_write, "--clipboard-write=ask"),
         (denies_and_exits, "--clipboard-write=ask"),
+        (denies_in_a_row, "--clipboard-write=ask"),
+        (denies_a_loop,),
+        (closes_behind, "--confirm-close-surface=true", "--clipboard-write=ask"),
+        (closes_at_once,),
     ]:
         with open_window(exe, *options) as window:
             run(Test(window, checks))

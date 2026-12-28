@@ -147,7 +147,7 @@ def run(test):
     keys.wait_for(lambda: dialog not in close.dialogs(test.window), 5)
     test.asked("the errors are shown once the other dialog is gone")
 
-    closer.title_bar()
+    closer.behind_dialog()
     time.sleep(0.3)
     test.report("closing is ignored behind the errors", len(close.dialogs(test.window)) == 1)
     open(test.window.output + ".exit", "w").close()
