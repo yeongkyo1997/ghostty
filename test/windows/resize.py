@@ -53,6 +53,8 @@ class Test(clipboard.Test):
         path = self.window.typed()
         with open(path, encoding="utf-8") as f:
             actual = f.read().split()
+        os.remove(path)
+        os.rmdir(os.path.dirname(path))  # Ghostty makes one for each file
         missing = [line for line in expected if line not in actual]
         twice = sorted({line for line in actual if actual.count(line) > 1})
         self.checks.report(name, actual == expected,
