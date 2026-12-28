@@ -31,6 +31,14 @@ core. Post a message to the window and make the call from there, or make it on a
 thread without a window. `Dialog.zig` does the first, `clipboard.zig` and
 `link.zig` the second.
 
+## Resizing
+
+ConPTY has no scrollback, and draws its screen again after a resize. In the
+alternate screen of mode 1049, it resizes its main screen only when the program
+leaves. It passes modes 47 and 1047 through and resizes at once. The flags
+`resize_pull_scrollback` and `resize_defer_primary` of the terminal follow
+this, and `resize.py` checks all three modes.
+
 ## Keyboard input
 
 A key reaches the shell through the legacy or the Kitty encoding. The app never

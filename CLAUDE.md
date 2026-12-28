@@ -14,6 +14,10 @@ Win32 apprt pitfalls, build and test commands, and known failures: `docs/agents/
 
 Before changing key, dead key, or IME handling, read "Input Stack Testing" in `HACKING.md` for the behavior to keep.
 
+### Reviews
+
+Rules for reviewing a diff: `CODING_STANDARDS.md`.
+
 ### Triage labels
 
 Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
