@@ -23,6 +23,18 @@ Issues and specs for this repo live as GitHub issues. Use the `gh` CLI for all o
   If the login differs, prefix every `gh` call with
   `GH_TOKEN="$(gh auth token --user yeongkyo1997)"`.
 
+## Opening a pull request
+
+- Branch off `win32-port` and pass `--repo yeongkyo1997/ghostty --base win32-port`
+  to `gh pr create`.
+- Put `Closes #<number>` in the body for each issue that the PR resolves, one
+  keyword per issue. GitHub then closes them on merge, because `win32-port` is the
+  default branch. It only knows English keywords (`Closes`, `Fixes`, `Resolves`),
+  so "#45를 고칩니다" closes nothing.
+- For an issue that the PR only touches, write `#<number>` without a keyword.
+- After merging upstream, check that no issue here was closed by accident: a
+  `Fixes #<number>` in an upstream commit can match the number of one of ours.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
