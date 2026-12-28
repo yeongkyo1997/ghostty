@@ -71,13 +71,14 @@ class Test(clipboard.Test):
         self.print("after\r\n")
         self.has(f"output after {name} follows them", LINES + ["after"])
 
-    def in_alternate_screen(self, *heights):
-        """Like in vim. ConPTY only resizes its main screen when the program
-        leaves the alternate screen."""
-        self.print("\x1b[?1049h")
+    def in_alternate_screen(self, mode, *heights):
+        """Like in vim. With mode 1049, ConPTY only resizes its main screen when
+        the program leaves the alternate screen. With 1047 and 47 it doesn't
+        know about that screen."""
+        self.print(f"\x1b[?{mode}h")
         for height in heights:
             self.height(height)
-        self.print("\x1b[?1049l")
+        self.print(f"\x1b[?{mode}l")
         time.sleep(0.5)
 
 
@@ -95,7 +96,10 @@ def main(exe):
         for heights in ((400, 600), (400,), (900,), (400, 900)):
             name = " to ".join(map(str, (600,) + heights))
             test.keeps_lines(f"{name} pixels in the alternate screen",
-                             lambda: test.in_alternate_screen(*heights))
+                             lambda: test.in_alternate_screen(1049, *heights))
+        for mode in (1047, 47):
+            test.keeps_lines(f"600 to 400 to 600 pixels with mode {mode}",
+                             lambda: test.in_alternate_screen(mode, 400, 600))
         test.keeps_lines("a smaller font", lambda: test.press(MINUS, CTRL, 4))
         test.press(ZERO, CTRL)
         test.keeps_lines("fullscreen", lambda: test.press(ENTER, CTRL))

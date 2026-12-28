@@ -147,13 +147,18 @@ flags: packed struct {
     resize_pull_scrollback: bool = true,
 
     /// Whether to leave the primary screen at its size while the alternate
-    /// screen is active, and only resize it when switching back. ConPTY does
-    /// this, and then draws its screen again. Without scrollback pull, each
+    /// screen of mode 1049 is active, and only resize it when switching back.
+    /// ConPTY does this, and then draws its screen again. It doesn't do it for
+    /// modes 47 and 1047. Without scrollback pull, each
     /// smaller size in between would otherwise leave rows in our scrollback
     /// that ConPTY draws a second time. While this is true, the primary screen
     /// can differ in size from the terminal, which snapshots don't support.
     /// Like resize_pull_scrollback, this is preserved across a full reset.
     resize_defer_primary: bool = false,
+
+    /// True if mode 1049 switched to the alternate screen, and not another
+    /// mode. Only valid while the alternate screen is active.
+    alternate_1049: bool = false,
 
     /// True if the terminal is in a password entry mode. This is set
     /// to true based on termios state. This is set
@@ -5048,10 +5053,9 @@ const resize_tw = tripwire.module(enum {
 /// requires a really particular scenario where memory exists for one
 /// but not the other and we do our best.
 ///
-/// With the resize_defer_primary flag, the primary screen keeps its size while
-/// the alternate screen is active. There is no primary screen to fall back to
-/// then, so if the alternate screen can neither be resized nor replaced,
-/// nothing changes.
+/// With the resize_defer_primary flag, the primary screen can keep its size
+/// while the alternate screen is active. If this has to move to it, then the
+/// terminal gets its size, and this returns an error.
 pub fn resize(
     self: *Terminal,
     alloc: Allocator,
@@ -5113,7 +5117,8 @@ pub fn resize(
     // and alt fails than the reverse.
     const primary = self.screens.get(.primary).?;
     const defer_primary = self.flags.resize_defer_primary and
-        self.screens.active_key == .alternate;
+        self.screens.active_key == .alternate and
+        self.flags.alternate_1049;
     if (!defer_primary) {
         try tw.check(.primary_screen);
         try primary.resize(.{
@@ -5144,6 +5149,7 @@ pub fn resize(
         };
 
         log.warn("alternate screen resize failed, replacing it err={}", .{err});
+        alt.pages.pauseIntegrityChecks(true); // It may be broken
 
         const replacement_opts: Screen.Options = .{
             .cols = opts.cols,
@@ -5157,18 +5163,6 @@ pub fn resize(
                 primary.kitty_images.image_limits
             else {},
         };
-        if (defer_primary) {
-            const charset = alt.charset;
-            try tw.check(.alternate_screen_init);
-            const replacement = try self.screens.replace(
-                self.io(),
-                alloc,
-                .alternate,
-                replacement_opts,
-            );
-            replacement.charset = charset;
-            break :alt;
-        }
 
         // If the alternate screen isn't active, then we just free it
         // and move on. It'll be reallocated when it gets reinitialized lazily.
@@ -5189,7 +5183,11 @@ pub fn resize(
         // Replace the alt screen with an empty version. If this fails
         // we just go back to the primary screen. Not great, but best
         // we can do.
-        tw.check(.alternate_screen_init) catch break :alt;
+        tw.check(.alternate_screen_init) catch |init_err| {
+            if (!defer_primary) break :alt;
+            self.usePrimarySize();
+            return init_err;
+        };
         const replacement = self.screens.getInit(
             self.io(),
             alloc,
@@ -5200,7 +5198,9 @@ pub fn resize(
                 "alternate screen replacement failed, falling back to primary err={}",
                 .{init_err},
             );
-            break :alt;
+            if (!defer_primary) break :alt;
+            self.usePrimarySize();
+            return init_err;
         };
 
         replacement.charset = charset;
@@ -5232,6 +5232,33 @@ pub fn resize(
         .left = 0,
         .right = opts.cols - 1,
     };
+}
+
+/// Give the terminal the size of the primary screen, for when there is no
+/// memory to do it the other way around. The next resize corrects it.
+fn usePrimarySize(self: *Terminal) void {
+    const primary = self.screens.get(.primary).?;
+    self.rows = primary.pages.rows;
+
+    // This only needs memory for more than 512 columns. Without it, the
+    // terminal uses the left part of the screen.
+    if (self.tabstops.resize(self.gpa(), primary.pages.cols)) {
+        self.cols = primary.pages.cols;
+        self.tabstops.reset(TABSTOP_INTERVAL);
+    } else |err| {
+        log.warn("tabstops resize failed err={}", .{err});
+        if (primary.cursor.x >= self.cols) {
+            primary.cursorHorizontalAbsolute(self.cols - 1);
+        }
+    }
+
+    self.scrolling_region = .{
+        .top = 0,
+        .bottom = self.rows - 1,
+        .left = 0,
+        .right = self.cols - 1,
+    };
+    self.flags.dirty.clear = true;
 }
 
 const resize_deferred_tw = tripwire.module(enum { primary_screen }, Allocator.Error);
@@ -5951,6 +5978,7 @@ pub fn switchScreen(self: *Terminal, key: ScreenSet.Key) !?*Screen {
 
     // Finalize the switch
     self.screens.switchTo(key);
+    self.flags.alternate_1049 = false;
 
     return old;
 }
@@ -6021,6 +6049,7 @@ pub fn switchScreenMode(
             // screen's own cursor may still hold the pen left by the
             // previous alt screen app.
             if (old_) |old| {
+                self.flags.alternate_1049 = true;
                 self.screens.active.cursorCopy(old.cursor, .{
                     .hyperlink = false,
                 }) catch |err| {
@@ -6098,7 +6127,11 @@ pub fn fullReset(self: *Terminal) void {
     primary.reset();
 
     // Ensure we're back on primary screen and remove alternate screen
-    if (self.resizeDeferred()) {
+    if (self.screens.get(.alternate) == null) {
+        // Only an earlier resize that failed can leave another size here.
+        if (primary.pages.cols != self.cols or
+            primary.pages.rows != self.rows) self.usePrimarySize();
+    } else if (self.resizeDeferred()) {
         self.screens.switchTo(.primary);
         self.screens.remove(primary.alloc, .alternate);
     } else self.screens.active.charset = .{};
@@ -19206,13 +19239,54 @@ test "Terminal: resize replaces the alternate screen of a deferred primary scree
     try testing.expectEqualStrings("main", str);
 }
 
-test "Terminal: resize with a deferred primary screen changes nothing on failure" {
+test "Terminal: resize with a deferred primary screen out of memory" {
+    // Let each allocation fail in turn. The alternate screen can then be
+    // broken, so it must not stay.
+    var failures: usize = 0;
+    while (true) : (failures += 1) {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        const alloc = failing.allocator();
+        var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 24 });
+        defer t.deinit(alloc);
+        t.flags.resize_pull_scrollback = false;
+        t.flags.resize_defer_primary = true;
+        try t.printString("main");
+        try t.switchScreenMode(.@"1049", true);
+        try t.printString("alt");
+
+        failing.fail_index = failing.alloc_index + failures;
+        const result = t.resize(alloc, .{ .cols = 700, .rows = 500 });
+        const failed = failing.has_induced_failure;
+        failing.fail_index = std.math.maxInt(usize);
+
+        const screen = t.screens.active;
+        try testing.expectEqual(t.cols, screen.pages.cols);
+        try testing.expectEqual(t.rows, screen.pages.rows);
+        try testing.expectEqual(t.rows - 1, t.scrolling_region.bottom);
+        try testing.expectEqual(t.cols - 1, t.scrolling_region.right);
+        for (0..600) |_| try t.printString("x\n");
+        try t.switchScreenMode(.@"1049", false);
+        try testing.expectEqual(t.cols, t.screens.active.pages.cols);
+        if (!failed) {
+            try result;
+            break;
+        }
+
+        // The next resize works again.
+        try t.resize(alloc, .{ .cols = 700, .rows = 500 });
+        try testing.expectEqual(700, t.screens.active.pages.cols);
+    }
+    try testing.expect(failures > 2);
+}
+
+test "Terminal: resize falls back to a deferred primary screen" {
     const alloc = testing.allocator;
     var t = try init(testing.io, alloc, .{ .cols = 5, .rows = 4 });
     defer t.deinit(alloc);
     t.flags.resize_defer_primary = true;
+    try t.printString("main");
     try t.switchScreenMode(.@"1049", true);
-    try t.printString("alt");
+    try t.resize(alloc, .{ .cols = 9, .rows = 7 });
 
     const tw = resize_tw;
     defer tw.end(.reset) catch unreachable;
@@ -19222,12 +19296,45 @@ test "Terminal: resize with a deferred primary screen changes nothing on failure
         error.OutOfMemory,
         t.resize(alloc, .{ .cols = 8, .rows = 6 }),
     );
+    try testing.expectEqual(.primary, t.screens.active_key);
     try testing.expectEqual(5, t.cols);
     try testing.expectEqual(4, t.rows);
-    try testing.expectEqual(.alternate, t.screens.active_key);
     const str = try t.plainString(alloc);
     defer alloc.free(str);
-    try testing.expectEqualStrings("alt", str);
+    try testing.expectEqualStrings("main", str);
+}
+
+test "Terminal: fullReset after a failed resize of the primary screen" {
+    const alloc = testing.allocator;
+    var t = try init(testing.io, alloc, .{ .cols = 80, .rows = 24 });
+    defer t.deinit(alloc);
+
+    // A reflow that fails leaves the primary screen with another width.
+    try t.screens.active.resize(.{ .cols = 100, .rows = 24 });
+    try testing.expectEqual(null, t.screens.get(.alternate));
+    t.fullReset();
+    try testing.expectEqual(100, t.cols);
+    try testing.expectEqual(99, t.scrolling_region.right);
+    try testing.expect(t.tabstops.get(96));
+    try t.printString("ok");
+}
+
+test "Terminal: resize only defers the primary screen for mode 1049" {
+    const alloc = testing.allocator;
+    for ([_]SwitchScreenMode{ .@"47", .@"1047" }) |mode| {
+        var t = try init(testing.io, alloc, .{ .cols = 5, .rows = 4 });
+        defer t.deinit(alloc);
+        t.flags.resize_defer_primary = true;
+
+        // It is forgotten that the last alternate screen was one of 1049.
+        try t.switchScreenMode(.@"1049", true);
+        try t.switchScreenMode(.@"1049", false);
+
+        try t.switchScreenMode(mode, true);
+        try t.resize(alloc, .{ .cols = 8, .rows = 6 });
+        try testing.expectEqual(8, t.screens.get(.primary).?.pages.cols);
+        try testing.expectEqual(6, t.screens.get(.primary).?.pages.rows);
+    }
 }
 
 test "Terminal: resize prompt redraw clears prompts that reflow splits or joins" {
