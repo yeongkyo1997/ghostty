@@ -58,13 +58,17 @@ they run, so start them before Ghostty.
 # CLI ACTIONS ON WINDOWS
 
 `ghostty.exe` is a program of the Windows GUI subsystem. It writes the output of
-CLI actions to the console of the shell that ran it, and redirection and pipes
-work. A batch file waits for it and sees its exit code.
+CLI actions to the console of the shell that ran it. In cmd and batch files,
+redirection and pipes work. A batch file waits for it and sees its exit code.
+
+In PowerShell, only pipes work: use `ghostty +show-config | Out-File config`.
+With `>` the file ends up empty, and a variable gets nothing.
 
 An interactive cmd or PowerShell doesn't wait for a GUI program. The output then
 mixes with the prompt, and the exit code isn't set. Ghostty doesn't get the input
 of the shell either, so `+list-themes`, `+list-colors`, and `+list-keybinds`
 print a plain list, long output isn't sent to a pager, and `+boo` doesn't work.
+`+ssh` opens a console window of its own.
 Text that isn't ASCII needs the UTF-8 code page (`chcp 65001`).
 
 # BUGS

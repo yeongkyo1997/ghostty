@@ -229,6 +229,33 @@ def check_redirection(console, directory, exe):
            f": the file has {read('out')[:200]!r}")
 
 
+def ssh(path):
+    """Runs in place of ssh: write which std handles are a console."""
+    kernel32.GetStdHandle.restype = w.HANDLE
+    kernel32.GetConsoleMode.argtypes = [w.HANDLE, c.c_void_p]
+    mode = w.DWORD()
+    handles = [kernel32.GetStdHandle(-10 - i) for i in range(3)]
+    result = [bool(kernel32.GetConsoleMode(h, c.byref(mode))) for h in handles]
+    with open(path, "w") as f:
+        f.write(str(result))
+
+
+def check_children_and_logs(console, directory, exe):
+    path = os.path.join(directory, "ssh")
+    batch(directory, f'"{exe}" +ssh --terminfo=false --forward-env=false'
+          f' "--ssh={sys.executable}" "{os.path.abspath(__file__)}" --ssh "{path}"')
+    result = None
+    if os.path.exists(path):
+        with open(path) as f:
+            result = f.read()
+    report("+ssh gives ssh a console", result == str([True] * 3), f": got {result}")
+
+    console.clear()
+    batch(directory, "set GHOSTTY_LOG=stderr", f'"{exe}" +list-colors --nope')
+    report("GHOSTTY_LOG=stderr shows logs on the console",
+           shows(console, [LOG_LINE, "error: CLI action failed"]), tail(console.text()))
+
+
 def windows_of(pid):
     found = []
 
@@ -376,6 +403,7 @@ def run_console(exe):
         check_output(console, directory, exe)
         check_errors(console, directory, exe)
         check_redirection(console, directory, exe)
+        check_children_and_logs(console, directory, exe)
         check_logs(directory, exe)
     subprocess.run(
         [sys.executable, os.path.abspath(__file__), "--detached", exe],
@@ -418,6 +446,8 @@ if __name__ == "__main__":
             with open(sys.argv[3], "w", encoding="utf-8") as f:
                 traceback.print_exc(file=f)
             sys.exit(1)
+    if sys.argv[1:2] == ["--ssh"]:
+        sys.exit(ssh(sys.argv[2]))
     if sys.argv[1:2] == ["--detached"]:
         sys.exit(run_detached(sys.argv[2]))
     if sys.argv[1:2] == ["--run"]:

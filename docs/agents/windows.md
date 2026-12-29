@@ -33,7 +33,11 @@ file or a pipe. `attachParentConsole` in `src/os/windows.zig` saves them before
 and puts them back.
 
 stdin stays invalid when the parent gave none, so check it too before reading
-keys or starting a pager, as `interactive` in `src/cli/tui.zig` does.
+keys or starting a pager, as `interactive` in `src/cli/tui.zig` does. `+ssh`
+doesn't attach, so that Windows opens a console window for the ssh that it runs.
+
+std keeps the stderr handle of the first log, so `global.init` attaches before
+it logs anything.
 
 ## Callbacks from the core
 
