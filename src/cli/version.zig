@@ -24,7 +24,12 @@ pub fn run(alloc: Allocator) !u8 {
     defer environ_map.deinit();
 
     const stdout = &stdout_writer.interface;
-    const tty = try stdout_file.isTty(global.io());
+    // A Windows console only understands escape sequences if a program turned
+    // that on, which cmd doesn't do for the programs in a batch file.
+    const tty = if (builtin.target.os.tag == .windows)
+        try stdout_file.supportsAnsiEscapeCodes(global.io())
+    else
+        try stdout_file.isTty(global.io());
 
     if (tty) if (build_config.version.build) |commit_hash| {
         try stdout.print(

@@ -14,6 +14,7 @@ const apprt = @import("apprt.zig");
 const App = @import("App.zig");
 const Ghostty = @import("main_c.zig").Ghostty;
 const global = @import("global.zig");
+const internal_os = @import("os/main.zig");
 
 /// The return type for main() depends on the build artifact. The lib build
 /// also calls "main" in order to run the CLI actions, but it calls it as
@@ -29,6 +30,16 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
     // a global is because the C API needs to be able to access this state;
     // no other Zig code should EVER access the global state.
     global.init(.{ .main = minimal }) catch |err| {
+        // These errors come from a command line, so show them there. Others
+        // can come from a start of the app itself. Do this before the writer
+        // below takes the stderr handle.
+        if (comptime builtin.os.tag == .windows) switch (err) {
+            error.MultipleActions,
+            error.InvalidAction,
+            => internal_os.windows.attachParentConsole(),
+            else => {},
+        };
+
         var buffer: [1024]u8 = undefined;
         var stderr_writer = std.Io.File.stderr().writer(
             std.Io.Threaded.global_single_threaded.io(),
@@ -67,6 +78,7 @@ pub fn main(minimal: std.process.Init.Minimal) !MainReturn {
     // Execute our action if we have one
     if (global.action()) |action| {
         std.log.info("executing CLI action={}", .{action});
+        if (comptime builtin.os.tag == .windows) internal_os.windows.attachParentConsole();
         std.process.exit(action.run(alloc) catch |err| err: {
             std.log.err("CLI action failed error={}", .{err});
             break :err 1;

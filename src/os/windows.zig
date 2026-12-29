@@ -256,6 +256,7 @@ pub const FALSE: windows.BOOL = .fromBool(false);
 pub const TRUE: windows.BOOL = .fromBool(true);
 
 // Bit-field and enum constant values
+pub const ATTACH_PARENT_PROCESS: DWORD = 0xFFFFFFFF;
 pub const CFS_EXCLUDE = 0x0080;
 pub const CFS_POINT = 0x0002;
 pub const CF_UNICODETEXT = 13;
@@ -315,6 +316,9 @@ pub const PROC_THREAD_ATTRIBUTE_INPUT = 0x00020000;
 pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
 pub const PROC_THREAD_ATTRIBUTE_THREAD = 0x00010000;
 pub const QS_SENDMESSAGE = 0x0040;
+pub const STD_ERROR_HANDLE: DWORD = @bitCast(@as(i32, -12));
+pub const STD_INPUT_HANDLE: DWORD = @bitCast(@as(i32, -10));
+pub const STD_OUTPUT_HANDLE: DWORD = @bitCast(@as(i32, -11));
 pub const S_OK = 0;
 pub const SEE_MASK_NOASYNC = 0x00000100;
 pub const SIZE_MAXIMIZED = 2;
@@ -613,6 +617,12 @@ pub const exp = struct {
         pub extern "kernel32" fn GlobalLock(hMem: HANDLE) callconv(.winapi) ?LPVOID;
         pub extern "kernel32" fn GlobalUnlock(hMem: HANDLE) callconv(.winapi) BOOL;
         pub extern "kernel32" fn GlobalSize(hMem: HANDLE) callconv(.winapi) SIZE_T;
+        pub extern "kernel32" fn GetStdHandle(nStdHandle: DWORD) callconv(.winapi) ?HANDLE;
+        pub extern "kernel32" fn SetStdHandle(
+            nStdHandle: DWORD,
+            hHandle: ?HANDLE,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn AttachConsole(dwProcessId: DWORD) callconv(.winapi) BOOL;
     };
     pub const user32 = struct {
         pub extern "user32" fn RegisterClassExW(
@@ -920,4 +930,47 @@ pub fn ProcThreadAttributeValue(
         (if (thread) PROC_THREAD_ATTRIBUTE_THREAD else 0) |
         (if (input) PROC_THREAD_ATTRIBUTE_INPUT else 0) |
         (if (additive) PROC_THREAD_ATTRIBUTE_ADDITIVE else 0);
+}
+
+/// Makes output to stdout and stderr visible to whoever ran us. A program of
+/// the GUI subsystem starts without a console, so this attaches to the one of
+/// the parent process. Handles that the parent redirected are kept.
+pub fn attachParentConsole() void {
+    const ids = [_]DWORD{ STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    var saved: [ids.len]?HANDLE = undefined;
+    for (&saved, ids) |*handle, id| handle.* = exp.kernel32.GetStdHandle(id);
+    if (validHandle(saved[1]) and validHandle(saved[2])) return;
+
+    // Without a console to attach to, output goes to NUL so that writing it
+    // doesn't fail.
+    const attached = exp.kernel32.AttachConsole(ATTACH_PARENT_PROCESS) != FALSE;
+    const name = std.unicode.utf8ToUtf16LeStringLiteral;
+    const device = if (attached) name("CONOUT$") else name("NUL");
+
+    // AttachConsole replaces all three std handles with console handles, even
+    // the ones that the parent redirected to a file or a pipe. So each of
+    // them has to be put back.
+    for (saved, ids) |handle, id| {
+        // stdin stays as it was even if it is invalid: an interactive shell
+        // doesn't wait for us, so we would compete with it for input.
+        if (id == STD_INPUT_HANDLE or validHandle(handle)) {
+            _ = exp.kernel32.SetStdHandle(id, handle);
+            continue;
+        }
+
+        const output = exp.kernel32.CreateFileW(
+            device,
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null,
+            OPEN_EXISTING,
+            0,
+            null,
+        );
+        _ = exp.kernel32.SetStdHandle(id, output);
+    }
+}
+
+fn validHandle(handle: ?HANDLE) bool {
+    return handle != null and handle != INVALID_HANDLE_VALUE;
 }

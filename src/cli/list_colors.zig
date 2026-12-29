@@ -51,7 +51,7 @@ pub fn run(alloc: Allocator) !u8 {
     }.lessThan);
 
     var stdout: std.Io.File = .stdout();
-    if (tui.can_pretty_print and !opts.plain and try stdout.isTty(global.io())) {
+    if (!opts.plain and try tui.interactive(global.io(), stdout)) {
         var arena = std.heap.ArenaAllocator.init(alloc);
         defer arena.deinit();
         return prettyPrint(arena.allocator(), keys.items);
