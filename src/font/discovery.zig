@@ -1033,7 +1033,25 @@ pub const Windows = struct {
         desc: Descriptor,
     ) !DiscoverIterator {
         _ = collection;
-        return self.discover(alloc, desc);
+        var it = try self.discover(alloc, desc);
+
+        // The first font in the directory with Hangul is often Batang, which
+        // has black-and-white bitmaps at common sizes.
+        if (isHangul(desc.codepoint)) it.system_first = "malgun.ttf";
+
+        return it;
+    }
+
+    fn isHangul(cp: u32) bool {
+        return switch (cp) {
+            0x1100...0x11FF, // Hangul Jamo
+            0x3130...0x318F, // Hangul Compatibility Jamo
+            0xA960...0xA97F, // Hangul Jamo Extended-A
+            0xAC00...0xD7A3, // Hangul Syllables
+            0xD7B0...0xD7FF, // Hangul Jamo Extended-B
+            => true,
+            else => false,
+        };
     }
 
     pub const DiscoverIterator = struct {
@@ -1046,6 +1064,9 @@ pub const Windows = struct {
         iter: ?std.Io.Dir.Iterator,
         system_path: ?[:0]const u8,
         user_path: ?[:0]const u8,
+
+        /// File in the system fonts directory to try before all others.
+        system_first: ?[]const u8 = null,
 
         const State = enum { system, user, done };
 
@@ -1076,6 +1097,10 @@ pub const Windows = struct {
                                 continue;
                             };
                             self.iter = self.dir.?.iterate();
+
+                            if (self.system_first) |name| {
+                                if (try self.tryMatch(name)) |face| return face;
+                            }
                         },
                         .user => {
                             const path = self.userFontsPath() orelse {
