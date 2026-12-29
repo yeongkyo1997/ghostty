@@ -70,6 +70,12 @@ Changes the height, the font size, and fullscreen of a real Ghostty window, also
 in the alternate screen, and checks that each line is still there once. The top
 of the file says how to run it.
 
+## cli.py
+
+Runs CLI actions from a batch file and PowerShell in a hidden console, and
+checks what the console shows, redirection, exit codes, and the logs that a
+debugger gets. The top of the file says how to run it.
+
 ## ime.py
 
 Types Hangul with the Microsoft Korean IME in a real Ghostty window. This takes

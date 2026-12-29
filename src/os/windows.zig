@@ -256,6 +256,7 @@ pub const FALSE: windows.BOOL = .fromBool(false);
 pub const TRUE: windows.BOOL = .fromBool(true);
 
 // Bit-field and enum constant values
+pub const ATTACH_PARENT_PROCESS: DWORD = 0xFFFFFFFF;
 pub const CFS_EXCLUDE = 0x0080;
 pub const CFS_POINT = 0x0002;
 pub const CF_UNICODETEXT = 13;
@@ -315,6 +316,9 @@ pub const PROC_THREAD_ATTRIBUTE_INPUT = 0x00020000;
 pub const PROC_THREAD_ATTRIBUTE_NUMBER = 0x0000FFFF;
 pub const PROC_THREAD_ATTRIBUTE_THREAD = 0x00010000;
 pub const QS_SENDMESSAGE = 0x0040;
+pub const STD_ERROR_HANDLE: DWORD = @bitCast(@as(i32, -12));
+pub const STD_INPUT_HANDLE: DWORD = @bitCast(@as(i32, -10));
+pub const STD_OUTPUT_HANDLE: DWORD = @bitCast(@as(i32, -11));
 pub const S_OK = 0;
 pub const SEE_MASK_NOASYNC = 0x00000100;
 pub const SIZE_MAXIMIZED = 2;
@@ -613,6 +617,13 @@ pub const exp = struct {
         pub extern "kernel32" fn GlobalLock(hMem: HANDLE) callconv(.winapi) ?LPVOID;
         pub extern "kernel32" fn GlobalUnlock(hMem: HANDLE) callconv(.winapi) BOOL;
         pub extern "kernel32" fn GlobalSize(hMem: HANDLE) callconv(.winapi) SIZE_T;
+        pub extern "kernel32" fn GetStdHandle(nStdHandle: DWORD) callconv(.winapi) ?HANDLE;
+        pub extern "kernel32" fn SetStdHandle(
+            nStdHandle: DWORD,
+            hHandle: ?HANDLE,
+        ) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn AttachConsole(dwProcessId: DWORD) callconv(.winapi) BOOL;
+        pub extern "kernel32" fn OutputDebugStringW(lpOutputString: LPCWSTR) callconv(.winapi) void;
     };
     pub const user32 = struct {
         pub extern "user32" fn RegisterClassExW(
@@ -920,4 +931,173 @@ pub fn ProcThreadAttributeValue(
         (if (thread) PROC_THREAD_ATTRIBUTE_THREAD else 0) |
         (if (input) PROC_THREAD_ATTRIBUTE_INPUT else 0) |
         (if (additive) PROC_THREAD_ATTRIBUTE_ADDITIVE else 0);
+}
+
+/// Makes output to stdout and stderr visible to whoever ran us. A program of
+/// the GUI subsystem starts without a console, so this attaches to the one of
+/// the parent process. Handles that the parent redirected are kept.
+pub fn attachParentConsole() void {
+    const ids = [_]DWORD{ STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    var saved: [ids.len]?HANDLE = undefined;
+    for (&saved, ids) |*handle, id| handle.* = exp.kernel32.GetStdHandle(id);
+    if (validHandle(saved[1]) and validHandle(saved[2])) return;
+
+    // Without a console to attach to, output goes to NUL so that writing it
+    // doesn't fail.
+    const attached = exp.kernel32.AttachConsole(ATTACH_PARENT_PROCESS) != FALSE;
+    const name = std.unicode.utf8ToUtf16LeStringLiteral;
+    const device = if (attached) name("CONOUT$") else name("NUL");
+
+    // AttachConsole replaces all three std handles with console handles, even
+    // the ones that the parent redirected to a file or a pipe. So each of
+    // them has to be put back.
+    for (saved, ids) |handle, id| {
+        // stdin stays as it was even if it is invalid: an interactive shell
+        // doesn't wait for us, so we would compete with it for input.
+        if (id == STD_INPUT_HANDLE or validHandle(handle)) {
+            _ = exp.kernel32.SetStdHandle(id, handle);
+            continue;
+        }
+
+        const output = exp.kernel32.CreateFileW(
+            device,
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            null,
+            OPEN_EXISTING,
+            0,
+            null,
+        );
+        _ = exp.kernel32.SetStdHandle(id, output);
+    }
+}
+
+fn validHandle(handle: ?HANDLE) bool {
+    return handle != null and handle != INVALID_HANDLE_VALUE;
+}
+
+/// The most UTF-8 bytes of one message to the debugger.
+const debug_log_len = 2048;
+
+/// Sends a line to the debugger, or to DebugView if there is none. This is
+/// thread safe and doesn't allocate.
+pub fn debugLog(comptime fmt: []const u8, args: anytype) void {
+    var utf8: [debug_log_len]u8 = undefined;
+    var utf16: [debug_log_len:0]u16 = undefined;
+    exp.kernel32.OutputDebugStringW(formatDebugLog(&utf8, &utf16, fmt, args));
+}
+
+/// Formats a line for `debugLog`. It always ends in a newline. A message that
+/// is too long is cut between codepoints and ends in an ellipsis. Bytes that
+/// aren't UTF-8 become U+FFFD.
+fn formatDebugLog(
+    utf8: *[debug_log_len]u8,
+    utf16: *[debug_log_len:0]u16,
+    comptime fmt: []const u8,
+    args: anytype,
+) [:0]const u16 {
+    var writer: std.Io.Writer = .fixed(utf8);
+    const fits = if (writer.print(fmt ++ "\n", args)) true else |_| false;
+
+    var len = writer.end;
+    if (!fits) {
+        const ellipsis = "…\n";
+        len = codepointBoundary(utf8[0..len], @min(len, utf8.len - ellipsis.len));
+        @memcpy(utf8[len..][0..ellipsis.len], ellipsis);
+        len += ellipsis.len;
+    }
+
+    // A codepoint never takes more UTF-16 units than UTF-8 bytes, and neither
+    // does a replaced byte, so this can't overflow.
+    var i: usize = 0;
+    var out: usize = 0;
+    while (i < len) {
+        var n: usize = std.unicode.utf8ByteSequenceLength(utf8[i]) catch 0;
+        const codepoint: u21 = codepoint: {
+            if (n > 0 and i + n <= len) {
+                if (std.unicode.utf8Decode(utf8[i..][0..n])) |v| break :codepoint v else |_| {}
+            }
+            n = 1;
+            break :codepoint std.unicode.replacement_character;
+        };
+        i += n;
+
+        if (codepoint < 0x10000) {
+            utf16[out] = @intCast(codepoint);
+            out += 1;
+        } else {
+            const high = codepoint - 0x10000;
+            utf16[out] = @intCast(0xD800 + (high >> 10));
+            utf16[out + 1] = @intCast(0xDC00 + (high & 0x3FF));
+            out += 2;
+        }
+    }
+
+    utf16[out] = 0;
+    return utf16[0..out :0];
+}
+
+/// The last position up to `end` that doesn't split a codepoint of `text`.
+fn codepointBoundary(text: []const u8, end: usize) usize {
+    var i = end;
+    while (i > 0 and end - i < 3) {
+        i -= 1;
+        if (text[i] & 0xC0 == 0x80) continue;
+        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch return end;
+        return if (i + n > end) i else end;
+    }
+    return end;
+}
+
+fn testDebugLog(message: []const u8, expected: []const u8) !void {
+    var utf8: [debug_log_len]u8 = undefined;
+    var utf16: [debug_log_len:0]u16 = undefined;
+    const actual = formatDebugLog(&utf8, &utf16, "{s}", .{message});
+    const alloc = std.testing.allocator;
+    const actual_utf8 = try std.unicode.utf16LeToUtf8Alloc(alloc, actual);
+    defer alloc.free(actual_utf8);
+    try std.testing.expectEqualStrings(expected, actual_utf8);
+}
+
+fn repeated(comptime text: []const u8, comptime count: usize) *const [text.len * count]u8 {
+    const chunks: [count][text.len]u8 = @splat(text[0..text.len].*);
+    return @ptrCast(&chunks);
+}
+
+test "debug log: text ends in a newline" {
+    try testDebugLog("", "\n");
+    try testDebugLog("info: ghostty", "info: ghostty\n");
+    try testDebugLog("한글 😀", "한글 😀\n");
+}
+
+test "debug log: invalid UTF-8 is replaced" {
+    try testDebugLog("a\xffb", "a\u{FFFD}b\n");
+    // A sequence that ends early, and an encoded surrogate
+    try testDebugLog("\xed\x95", "\u{FFFD}\u{FFFD}\n");
+    try testDebugLog("\xed\xa0\x80", "\u{FFFD}\u{FFFD}\u{FFFD}\n");
+    try testDebugLog(
+        repeated("\x80", 3000),
+        repeated("\u{FFFD}", 2044) ++ "…\n",
+    );
+}
+
+test "debug log: only a line over the limit is cut" {
+    try testDebugLog(repeated("a", 2047), repeated("a", 2047) ++ "\n");
+    try testDebugLog(repeated("a", 2048), repeated("a", 2044) ++ "…\n");
+    try testDebugLog(repeated("a", 4000), repeated("a", 2044) ++ "…\n");
+}
+
+test "debug log: a cut doesn't split a codepoint" {
+    // The cut is after 2044 bytes. Put it at each offset inside characters
+    // of 2, 3, and 4 bytes, and right after them.
+    inline for (.{ "é", "한", "😀" }) |char| {
+        inline for (1..char.len + 1) |offset| {
+            const before = repeated("a", 2044 - offset);
+            const kept = if (offset == char.len) char else "";
+            try testDebugLog(
+                before ++ char ++ repeated("b", 100),
+                before ++ kept ++ "…\n",
+            );
+        }
+    }
 }

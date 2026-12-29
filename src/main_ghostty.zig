@@ -14,6 +14,7 @@ const apprt = @import("apprt.zig");
 const App = @import("App.zig");
 const Ghostty = @import("main_c.zig").Ghostty;
 const global = @import("global.zig");
+const internal_os = @import("os/main.zig");
 
 /// The return type for main() depends on the build artifact. The lib build
 /// also calls "main" in order to run the CLI actions, but it calls it as
@@ -146,6 +147,16 @@ fn logFn(
             prefix ++ format,
             args,
         );
+    }
+
+    // On Windows, we send logs to the debugger output. DebugView or a
+    // debugger shows them, but only the ones sent while it is running.
+    windows: {
+        if (comptime builtin.target.os.tag != .windows) break :windows;
+        if (!global.logging().windows) break :windows;
+
+        const prefix = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
+        internal_os.windows.debugLog(level.asText() ++ prefix ++ format, args);
     }
 
     stderr: {

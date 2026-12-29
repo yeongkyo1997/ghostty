@@ -11,6 +11,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const internal_os = @import("../os/main.zig");
 const global = @import("../global.zig");
+const tui = @import("tui.zig");
 
 /// The pager child process, if one was spawned.
 child: ?std.process.Child = null,
@@ -53,7 +54,7 @@ pub fn deinit(self: *Pager) void {
 
 fn initPager() ?std.process.Child {
     const stdout_file: std.Io.File = .stdout();
-    if (!(stdout_file.isTty(global.io()) catch return null)) return null;
+    if (!(tui.interactive(global.io(), stdout_file) catch return null)) return null;
 
     var env = global.environMap() catch return null;
     defer env.deinit();

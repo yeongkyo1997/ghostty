@@ -127,13 +127,26 @@ pub fn init(opts: InitOpts) !void {
     // Tool binaries (ghostty-bench, ghostty-gen) have their own action
     // namespace and detect their own actions, so we skip detection here.
     self.action = switch (opts) {
-        .main, .c => try cli.action.detectArgs(
+        .main, .c => cli.action.detectArgs(
             cli.ghostty.Action,
             self.alloc,
             self.args,
-        ),
+        ) catch |err| {
+            // Only a command line can be wrong, so show the error there.
+            if (comptime builtin.target.os.tag == .windows) {
+                internal_os.windows.attachParentConsole();
+            }
+            return err;
+        },
         .tool => null,
     };
+
+    // Do this before anything is logged, because std keeps the stderr handle
+    // of the first log. Without a console, Windows opens a window for ssh,
+    // where it can read keys. The console of the shell can't give it those.
+    if (comptime builtin.target.os.tag == .windows) {
+        if (self.action) |v| if (v != .ssh) internal_os.windows.attachParentConsole();
+    }
 
     // If we have an action executing, we disable logging by default
     // since we write to stderr we don't want logs messing up our
@@ -401,6 +414,9 @@ pub const GlobalState = struct {
         /// Whether to log to macOS's unified logging. Enabled by default
         /// on macOS.
         macos: bool = builtin.target.os.tag.isDarwin(),
+        /// Whether to log to the Windows debugger output, which DebugView
+        /// and debuggers show. Enabled by default on Windows.
+        windows: bool = builtin.target.os.tag == .windows,
     };
 
     /// Asserts that `self.io_impl` has been initialized.

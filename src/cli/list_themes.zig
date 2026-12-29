@@ -178,7 +178,7 @@ pub fn run(gpa_alloc: std.mem.Allocator) !u8 {
 
     std.mem.sortUnstable(ThemeListElement, themes.items, {}, ThemeListElement.lessThan);
 
-    if (tui.can_pretty_print and !opts.plain and try stdout_file.isTty(global.io())) {
+    if (!opts.plain and try tui.interactive(global.io(), stdout_file)) {
         try preview(gpa_alloc, themes.items, opts.color);
         return 0;
     }
