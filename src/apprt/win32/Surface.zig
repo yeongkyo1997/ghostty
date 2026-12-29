@@ -147,11 +147,10 @@ pub fn init(self: *Self, app: *App) !void {
     if (!user32.GetClientRect(hwnd, &rect).toBool())
         return windows.unexpectedError(windows.GetLastError());
 
-    const dpi: f32 = @floatFromInt(user32.GetDpiForWindow(hwnd));
     self.* = .{
         .app = app,
         .hwnd = hwnd,
-        .content_scale = .{ .x = dpi / 96, .y = dpi / 96 },
+        .content_scale = contentScale(user32.GetDpiForWindow(hwnd)),
         .size = .{
             .width = @intCast(rect.right - rect.left),
             .height = @intCast(rect.bottom - rect.top),
@@ -225,6 +224,7 @@ fn wndProc(
             self.sizeChanged(message.clientSize(wparam, lparam));
             self.updateImeCursor();
         },
+        windows.WM_DPICHANGED => self.dpiChanged(wparam, lparam),
         windows.WM_SETFOCUS => self.focusChanged(true),
         windows.WM_KILLFOCUS => {
             ime.Ime.complete(hwnd);
@@ -837,6 +837,38 @@ fn sizeChanged(self: *Self, size_: ?apprt.SurfaceSize) void {
     self.core_surface.occlusionCallback(size_ != null) catch |err| {
         log.warn("error in occlusion callback err={}", .{err});
     };
+}
+
+fn contentScale(dpi: windows.UINT) apprt.ContentScale {
+    const scale = @as(f32, @floatFromInt(dpi)) / 96;
+    return .{ .x = scale, .y = scale };
+}
+
+/// The window moved to a monitor with another DPI, or its monitor got one.
+fn dpiChanged(self: *Self, wparam: windows.WPARAM, lparam: windows.LPARAM) void {
+    // The core asks for the scale while it handles the change.
+    self.content_scale = contentScale(@as(u16, @truncate(wparam)));
+    self.core_surface.contentScaleCallback(self.content_scale) catch |err| {
+        log.warn("error in content scale callback err={}", .{err});
+    };
+
+    // A fullscreen window covers its monitor already, and the suggested rect
+    // would scale it past that.
+    if (self.windowed == null) {
+        const rect: *const windows.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+        if (!user32.SetWindowPos(
+            self.hwnd,
+            null,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            windows.SWP_NOZORDER | windows.SWP_NOACTIVATE,
+        ).toBool()) log.warn("failed to resize window err={}", .{windows.GetLastError()});
+    }
+
+    // There is no WM_SIZE if the size stays the same.
+    self.updateImeCursor();
 }
 
 pub fn focusChanged(self: *Self, focused: bool) void {

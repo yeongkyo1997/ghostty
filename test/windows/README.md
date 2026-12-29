@@ -70,6 +70,12 @@ Changes the height, the font size, and fullscreen of a real Ghostty window, also
 in the alternate screen, and checks that each line is still there once. The top
 of the file says how to run it.
 
+## dpi.py
+
+Changes the DPI of a real Ghostty window with a made up WM_DPICHANGED, also in
+fullscreen, and checks the size of the window, the grid, and how often the shell
+is resized. The top of the file says how to run it and what it can't check.
+
 ## cli.py
 
 Runs CLI actions from a batch file and PowerShell in a hidden console, and
