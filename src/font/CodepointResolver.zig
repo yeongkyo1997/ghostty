@@ -560,3 +560,51 @@ test "getIndex box glyph" {
     try testing.expectEqual(Style.regular, idx.style);
     try testing.expectEqual(@backingInt(Collection.Index.Special.sprite), idx.idx);
 }
+
+test "getIndex hangul after another fallback on windows" {
+    if (font.options.backend != .freetype_windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    var disco = try Discover.init(lib);
+    defer disco.deinit();
+
+    // Windows Server doesn't always have Malgun Gothic.
+    {
+        var it = try disco.discover(alloc, .{ .family = "Malgun Gothic" });
+        defer it.deinit();
+        var face = (try it.next()) orelse return error.SkipZigTest;
+        face.deinit();
+    }
+
+    // The font found for the first codepoint is asked for the second too.
+    for ([_]u32{ '※', '★', '①', '、', 'あ', '漢', '！' }) |first| {
+        errdefer std.log.err("first codepoint U+{X}", .{first});
+
+        var c = Collection.init();
+        c.load_options = .{ .library = lib };
+        var r: CodepointResolver = .{ .collection = c, .discover = &disco };
+        defer r.deinit(alloc);
+
+        // Fallback fonts are scaled to match the primary font.
+        _ = try r.collection.add(alloc, try .init(
+            lib,
+            font.embedded.regular,
+            .{ .size = .{ .points = 12 } },
+        ), .{
+            .style = .regular,
+            .fallback = false,
+            .size_adjustment = .none,
+        });
+
+        _ = r.getIndex(alloc, first, .regular, null).?;
+        const idx = r.getIndex(alloc, '가', .regular, null).?;
+        const face = try r.collection.getFace(idx);
+        var buf: [256]u8 = undefined;
+        try testing.expectEqualStrings("Malgun Gothic", try face.name(&buf));
+    }
+}
