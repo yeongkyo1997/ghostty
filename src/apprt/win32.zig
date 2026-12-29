@@ -16,4 +16,5 @@ test {
     _ = @import("win32/message.zig");
     _ = @import("win32/mouse.zig");
     _ = @import("win32/preview.zig");
+    _ = @import("win32/theme.zig");
 }

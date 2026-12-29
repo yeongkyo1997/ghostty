@@ -76,6 +76,12 @@ Changes the DPI of a real Ghostty window with a made up WM_DPICHANGED, also in
 fullscreen, and checks the size of the window, the grid, and how often the shell
 is resized. The top of the file says how to run it and what it can't check.
 
+## theme.py
+
+Reloads `window-theme`, `background`, and `theme` of a real Ghostty window, and
+checks whether the title bar and the theme are light or dark. The top of the
+file says how to run it and what it can't check.
+
 ## cli.py
 
 Runs CLI actions from a batch file and PowerShell in a hidden console, and

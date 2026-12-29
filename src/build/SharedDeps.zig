@@ -707,6 +707,7 @@ pub fn add(
                 step.root_module.linkSystemLibrary("opengl32", .{});
                 step.root_module.linkSystemLibrary("gdi32", .{});
                 step.root_module.linkSystemLibrary("dwmapi", .{});
+                step.root_module.linkSystemLibrary("advapi32", .{});
                 step.root_module.linkSystemLibrary("imm32", .{});
                 step.root_module.linkSystemLibrary("comctl32", .{});
                 step.root_module.linkSystemLibrary("ole32", .{});

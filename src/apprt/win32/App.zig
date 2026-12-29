@@ -12,6 +12,7 @@ const windows = @import("../../os/main.zig").windows;
 const user32 = windows.exp.user32;
 const Surface = @import("Surface.zig");
 const link = @import("link.zig");
+const theme = @import("theme.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -33,6 +34,9 @@ pub const WM_RELOAD_CONFIG = windows.WM_APP + 4;
 /// Posted to the window to show the errors in the configuration.
 pub const WM_CONFIG_ERRORS = windows.WM_APP + 5;
 
+/// Posted to the window to follow a change of Windows between light and dark.
+pub const WM_SYNC_COLOR_SCHEME = windows.WM_APP + 6;
+
 core_app: *CoreApp,
 
 /// The app configuration. The core reads this directly for app-scoped
@@ -42,6 +46,9 @@ config: Config,
 /// Why the configuration couldn't be read, until the user has seen it. This
 /// isn't in `config`, because that is still the old one then.
 load_error: ?cli.Diagnostic = null,
+
+/// What Windows uses for apps. The configuration can overrule this.
+system_color_scheme: apprt.ColorScheme = .light,
 
 /// The window that receives our wakeups. Only written while no other thread
 /// can call `wakeup`.
@@ -63,11 +70,15 @@ pub fn init(
     self.* = .{
         .core_app = core_app,
         .config = try Config.load(core_app.alloc),
+        .system_color_scheme = theme.system(),
     };
     if (self.config._unreadable_file) |path| self.setLoadError("can't read {s}", .{path});
 }
 
 pub fn run(self: *App) !void {
+    // A new surface starts with the color scheme that the core app has.
+    self.syncColorScheme();
+
     const alloc = self.core_app.alloc;
     const surface = try alloc.create(Surface);
     defer alloc.destroy(surface);
@@ -154,12 +165,21 @@ fn tryReloadConfig(self: *App, target: apprt.Target, soft: bool) !void {
         self.clearLoadError();
     }
     const config = if (loaded) |*config| config else &self.config;
+    const old_errors = self.configErrors().len;
 
     // For the app, this comes back to us as `config_change`.
     switch (target) {
         .app => try self.core_app.updateConfig(self, config),
         .surface => |surface| try surface.updateConfig(config),
     }
+
+    // A soft reload comes from this. It must not lead to another one, because
+    // the light and the dark variant of a theme can each ask for the other.
+    if (!soft) self.syncColorScheme();
+
+    // A soft reload is for a new color scheme. That only adds errors if the
+    // theme for it has some, and the user has seen the others.
+    if (!soft or self.configErrors().len > old_errors) self.reportConfigErrors();
 }
 
 /// Keep a copy of the new configuration, which may be the one we have.
@@ -167,7 +187,38 @@ fn configChanged(self: *App, new: *const Config) Allocator.Error!void {
     const copy = try new.clone(self.core_app.alloc);
     self.config.deinit();
     self.config = copy;
-    self.reportConfigErrors();
+}
+
+/// Windows may have changed between light and dark. This is called while the
+/// sender of the message waits, so only look at what changed here.
+pub fn systemColorSchemeChanged(self: *App) void {
+    const scheme = theme.system();
+    if (scheme == self.system_color_scheme) return;
+    self.system_color_scheme = scheme;
+
+    const hwnd = self.hwnd orelse return;
+    if (!user32.PostMessageW(hwnd, WM_SYNC_COLOR_SCHEME, 0, 0).toBool()) {
+        log.warn("failed to post color scheme err={}", .{windows.GetLastError()});
+    }
+}
+
+pub fn colorScheme(self: *const App) apprt.ColorScheme {
+    return theme.effective(&self.config, self.system_color_scheme);
+}
+
+/// Tell the core and the title bars about the color scheme. The core asks for a
+/// soft reload if it changed.
+pub fn syncColorScheme(self: *App) void {
+    const scheme = self.colorScheme();
+    self.core_app.colorSchemeEvent(self, scheme) catch |err| {
+        log.warn("error updating the color scheme of the app err={}", .{err});
+    };
+    for (self.core_app.surfaces.items) |surface| {
+        surface.core().colorSchemeCallback(scheme) catch |err| {
+            log.warn("error updating the color scheme of the surface err={}", .{err});
+        };
+        surface.setColorScheme(scheme);
+    }
 }
 
 fn setLoadError(self: *App, comptime fmt: []const u8, args: anytype) void {

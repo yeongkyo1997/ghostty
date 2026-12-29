@@ -14,6 +14,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | `python test/windows/mouse.py` | 40 s | After building, for any change to the mouse. Has the limits of `clipboard.py`, so don't run both at a time |
 | `python test/windows/resize.py` | 1 min | After building, for any change to the size of the window or the terminal |
 | `python test/windows/dpi.py` | 15 s | After building, for any change to the DPI or the content scale. Leaves the display settings alone |
+| `python test/windows/theme.py` | 20 s | After building, for any change to the color scheme, the title bar, or reloading the configuration. Leaves the settings of Windows alone |
 | `python test/windows/cli.py` | 15 s | After building, for any change to CLI actions, logging, or how the app starts |
 | `python test/windows/ime.py` | 15 s | After building, for any change to input methods. Types on the user's desktop, so ask the user first |
 | `zig build test -Dapp-runtime=win32 --summary failures > <file> 2>&1` | over 10 min | Once at the end, in the background. The output is over 1 MB, so search the file for `^error: '` |
