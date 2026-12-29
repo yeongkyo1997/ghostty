@@ -17,6 +17,7 @@ import ctypes as c
 import os
 import sys
 import tempfile
+import time
 import winreg
 
 import close
@@ -107,6 +108,23 @@ def run(test, theme, system):
     test.report("the window still works", test.closer.stays_open())
 
 
+def variants_disagree(test, theme, directory):
+    """Each variant asks for the other one, which must not go on forever."""
+    for name, other in ("light", "dark"), ("dark", "light"):
+        with open(os.path.join(directory, name), "a") as f:
+            f.write(f"window-theme = {other}\n")
+    test.write(theme)
+    test.reload()
+    # The dark background at the start loads the dark variant first.
+    test.title("the dark variant asks for the light one", "light")
+    seen = set()
+    end = time.monotonic() + 1
+    while time.monotonic() < end:
+        seen.add((close.text(test.window.hwnd), title_bar(test.window)))
+    test.report("the light one doesn't switch back", seen == {("light", "light")}, f": got {seen}")
+    test.report("the window still works after that", test.closer.stays_open())
+
+
 def errors_once(test, theme):
     """A new color scheme loads the configuration again, but the user has seen
     the errors in it."""
@@ -143,6 +161,10 @@ def main(exe):
             f.write(config.ERROR)
         with close.open_window(exe, f"--config-file={path}") as window:
             errors_once(Test(window, checks, path), theme)
+        with open(path, "w") as f:
+            f.write("title = start\n")
+        with close.open_window(exe, f"--config-file={path}") as window:
+            variants_disagree(Test(window, checks, path), theme, directory)
     print(f"{checks.failed} failed" if checks.failed else "all passed")
     return 1 if checks.failed else 0
 

@@ -34,8 +34,7 @@ pub const WM_RELOAD_CONFIG = windows.WM_APP + 4;
 /// Posted to the window to show the errors in the configuration.
 pub const WM_CONFIG_ERRORS = windows.WM_APP + 5;
 
-/// Posted to the window to follow a change of the configuration or of Windows
-/// between light and dark.
+/// Posted to the window to follow a change of Windows between light and dark.
 pub const WM_SYNC_COLOR_SCHEME = windows.WM_APP + 6;
 
 core_app: *CoreApp,
@@ -49,7 +48,7 @@ config: Config,
 load_error: ?cli.Diagnostic = null,
 
 /// What Windows uses for apps. The configuration can overrule this.
-system_color_scheme: apprt.ColorScheme,
+system_color_scheme: apprt.ColorScheme = .light,
 
 /// The window that receives our wakeups. Only written while no other thread
 /// can call `wakeup`.
@@ -174,6 +173,10 @@ fn tryReloadConfig(self: *App, target: apprt.Target, soft: bool) !void {
         .surface => |surface| try surface.updateConfig(config),
     }
 
+    // A soft reload comes from this. It must not lead to another one, because
+    // the light and the dark variant of a theme can each ask for the other.
+    if (!soft) self.syncColorScheme();
+
     // A soft reload is for a new color scheme. That only adds errors if the
     // theme for it has some, and the user has seen the others.
     if (!soft or self.configErrors().len > old_errors) self.reportConfigErrors();
@@ -184,7 +187,6 @@ fn configChanged(self: *App, new: *const Config) Allocator.Error!void {
     const copy = try new.clone(self.core_app.alloc);
     self.config.deinit();
     self.config = copy;
-    self.requestColorSchemeSync();
 }
 
 /// Windows may have changed between light and dark. This is called while the
@@ -193,11 +195,7 @@ pub fn systemColorSchemeChanged(self: *App) void {
     const scheme = theme.system();
     if (scheme == self.system_color_scheme) return;
     self.system_color_scheme = scheme;
-    self.requestColorSchemeSync();
-}
 
-fn requestColorSchemeSync(self: *App) void {
-    // Before there is a window, `run` does this.
     const hwnd = self.hwnd orelse return;
     if (!user32.PostMessageW(hwnd, WM_SYNC_COLOR_SCHEME, 0, 0).toBool()) {
         log.warn("failed to post color scheme err={}", .{windows.GetLastError()});
@@ -208,8 +206,8 @@ pub fn colorScheme(self: *const App) apprt.ColorScheme {
     return theme.effective(&self.config, self.system_color_scheme);
 }
 
-/// Tell the core and the title bars about the color scheme. The core reloads
-/// the configuration if it changed, which requests this once more.
+/// Tell the core and the title bars about the color scheme. The core asks for a
+/// soft reload if it changed.
 pub fn syncColorScheme(self: *App) void {
     const scheme = self.colorScheme();
     self.core_app.colorSchemeEvent(self, scheme) catch |err| {
