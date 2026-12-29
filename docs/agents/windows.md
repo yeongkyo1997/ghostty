@@ -13,6 +13,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | `python test/windows/config.py` | 30 s | After building, for any change to reloading the configuration or to dialogs |
 | `python test/windows/mouse.py` | 40 s | After building, for any change to the mouse. Has the limits of `clipboard.py`, so don't run both at a time |
 | `python test/windows/resize.py` | 1 min | After building, for any change to the size of the window or the terminal |
+| `python test/windows/cli.py` | 15 s | After building, for any change to CLI actions, logging, or how the app starts |
 | `python test/windows/ime.py` | 15 s | After building, for any change to input methods. Types on the user's desktop, so ask the user first |
 | `zig build test -Dapp-runtime=win32 --summary failures > <file> 2>&1` | over 10 min | Once at the end, in the background. The output is over 1 MB, so search the file for `^error: '` |
 | `zig fmt --check --exclude zig-pkg .` | seconds | Before committing. CI checks it |
@@ -22,6 +23,17 @@ suite always fails these two tests:
 
 - `lib.tinyio.windows.test.windows: realPath resolves through symlinks`
 - `lib.tinyio.test.test.deleteFile edge cases`
+
+## Console
+
+`ghostty.exe` is a GUI program and starts without a console, so CLI actions
+attach to the console of the parent. `AttachConsole` replaces all three std
+handles with console handles, including the ones that the parent redirected to a
+file or a pipe. `attachParentConsole` in `src/os/windows.zig` saves them before
+and puts them back.
+
+stdin stays invalid when the parent gave none, so check it too before reading
+keys or starting a pager, as `interactive` in `src/cli/tui.zig` does.
 
 ## Callbacks from the core
 

@@ -106,17 +106,23 @@ On Linux if Ghostty is launched by the default `systemd` user service, you can u
 On macOS logging to the macOS unified log is available and enabled by default.
 Use the system `log` CLI to view Ghostty's logs: `sudo log stream --level debug --predicate 'subsystem=="com.mitchellh.ghostty"'`.
 
+On Windows, logs also go to the debugger output by default. Run
+[DebugView](https://learn.microsoft.com/en-us/sysinternals/downloads/debugview)
+or a debugger to see them. They show only the logs sent while they run, so
+start them before Ghostty.
+
 Ghostty's logging can be configured in two ways. The first is by what
 optimization level Ghostty is compiled with. If Ghostty is compiled with `Debug`
 optimizations debug logs will be output to `stderr`. If Ghostty is compiled with
 any other optimization the debug logs will not be output to `stderr`.
 
 Ghostty also checks the `GHOSTTY_LOG` environment variable. It can be used
-to control which destinations receive logs. Ghostty currently defines two
+to control which destinations receive logs. Ghostty currently defines three
 destinations:
 
 - `stderr` - logging to `stderr`.
 - `macos` - logging to macOS's unified log (has no effect on non-macOS platforms).
+- `windows` - logging to the Windows debugger output (has no effect on non-Windows platforms).
 
 Combine values with a comma to enable multiple destinations. Prefix a
 destination with `no-` to disable it. Enabling and disabling destinations

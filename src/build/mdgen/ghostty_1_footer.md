@@ -40,15 +40,32 @@ precedence over the XDG environment locations.
 **GHOSTTY_LOG**
 
 : The `GHOSTTY_LOG` environment variable can be used to control which
-destinations receive logs. Ghostty currently defines two destinations:
+destinations receive logs. Ghostty currently defines three destinations:
 
 : - `stderr` - logging to `stderr`.
 : - `macos` - logging to macOS's unified log (has no effect on non-macOS platforms).
+: - `windows` - logging to the Windows debugger output (has no effect on non-Windows platforms).
 
 : Combine values with a comma to enable multiple destinations. Prefix a
 destination with `no-` to disable it. Enabling and disabling destinations
 can be done at the same time. Setting `GHOSTTY_LOG` to `true` will enable all
 destinations. Setting `GHOSTTY_LOG` to `false` will disable all destinations.
+
+: On Windows, `windows` is enabled by default and `no-windows` disables it. Run
+DebugView or a debugger to see these logs. They show only the logs sent while
+they run, so start them before Ghostty.
+
+# CLI ACTIONS ON WINDOWS
+
+`ghostty.exe` is a program of the Windows GUI subsystem. It writes the output of
+CLI actions to the console of the shell that ran it, and redirection and pipes
+work. A batch file waits for it and sees its exit code.
+
+An interactive cmd or PowerShell doesn't wait for a GUI program. The output then
+mixes with the prompt, and the exit code isn't set. Ghostty doesn't get the input
+of the shell either, so `+list-themes`, `+list-colors`, and `+list-keybinds`
+print a plain list, long output isn't sent to a pager, and `+boo` doesn't work.
+Text that isn't ASCII needs the UTF-8 code page (`chcp 65001`).
 
 # BUGS
 
