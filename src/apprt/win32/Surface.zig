@@ -19,6 +19,7 @@ const key = @import("key.zig");
 const message = @import("message.zig");
 const mouse = @import("mouse.zig");
 const preview = @import("preview.zig");
+const theme = @import("theme.zig");
 
 const log = std.log.scoped(.win32);
 
@@ -168,6 +169,8 @@ pub fn init(self: *Self, app: *App) !void {
 
     errdefer if (self.title) |title| app.core_app.alloc.free(title);
 
+    self.setColorScheme(app.colorScheme());
+
     app.hwnd = hwnd;
     errdefer app.hwnd = null;
 
@@ -218,6 +221,11 @@ fn wndProc(
         App.WM_CONFIRM_CLIPBOARD => self.confirmClipboard(),
         App.WM_RELOAD_CONFIG => self.app.reloadConfig(.app, false),
         App.WM_CONFIG_ERRORS => self.showConfigErrors(),
+        App.WM_SYNC_COLOR_SCHEME => self.app.syncColorScheme(),
+        windows.WM_SETTINGCHANGE => {
+            if (theme.isColorChange(wparam, lparam)) self.app.systemColorSchemeChanged();
+            return user32.DefWindowProcW(hwnd, msg, wparam, lparam);
+        },
 
         // The render thread draws, so just ask it for a frame.
         windows.WM_PAINT => {
@@ -1015,6 +1023,33 @@ fn ask(self: *Self, options: Dialog.Options) Dialog.Response {
     if (self.after_dialog == .shell_exited) self.post(App.WM_SHELL_EXITED);
     if (self.config_errors_pending) self.requestConfigErrors();
     return response;
+}
+
+/// Make the title bar light or dark. It stays light if Windows can't do that.
+pub fn setColorScheme(self: *const Self, scheme: apprt.ColorScheme) void {
+    const dark: windows.BOOL = switch (scheme) {
+        .light => windows.FALSE,
+        .dark => windows.TRUE,
+    };
+
+    // Windows 10 before 20H1 has another number for the same attribute.
+    var result: windows.HRESULT = undefined;
+    for ([_]windows.DWORD{
+        windows.DWMWA_USE_IMMERSIVE_DARK_MODE,
+        windows.DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+    }) |attribute| {
+        result = windows.exp.dwmapi.DwmSetWindowAttribute(
+            self.hwnd,
+            attribute,
+            &dark,
+            @sizeOf(windows.BOOL),
+        );
+        if (result != windows.E_INVALIDARG) break;
+    }
+    if (result != windows.S_OK) log.warn(
+        "failed to set the color of the title bar result=0x{x}",
+        .{@as(u32, @bitCast(result))},
+    );
 }
 
 pub fn configChanged(self: *Self) void {

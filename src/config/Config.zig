@@ -2193,14 +2193,16 @@ keybind: Keybinds = .{},
 ///   * `ghostty` - Use the background and foreground colors specified in the
 ///     Ghostty configuration. If the "theme" configuration has separate light
 ///     and dark themes, light or dark mode follows the system theme. This is
-///     only supported on Linux builds.
+///     only supported on Linux builds. On Windows, this is the same as `auto`.
 ///
 /// On macOS, if `macos-titlebar-style` is `tabs` or `transparent`, the window theme will be
 /// automatically set based on the luminosity of the terminal background color.
 /// This only applies to terminal windows. This setting will still apply to
 /// non-terminal windows within Ghostty.
 ///
-/// This is currently only supported on macOS and Linux.
+/// On Windows, this sets whether the title bar is light or dark.
+///
+/// This is currently only supported on macOS, Linux, and Windows.
 @"window-theme": WindowTheme = .auto,
 
 /// The color space to use when interpreting terminal colors. "Terminal colors"

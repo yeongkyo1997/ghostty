@@ -32,6 +32,7 @@ pub const HKL = *align(1) const anyopaque;
 pub const HMONITOR = *align(1) const anyopaque;
 pub const HPCON = windows.LPVOID;
 pub const HRESULT = c_long;
+pub const HKEY = *opaque {};
 pub const HWND = windows.HWND;
 pub const LARGE_INTEGER = windows.LARGE_INTEGER;
 pub const LPARAM = isize;
@@ -267,8 +268,14 @@ pub const CREATE_UNICODE_ENVIRONMENT = 0x00000400;
 pub const CS_OWNDC = 0x0020;
 pub const CW_USEDEFAULT: c_int = std.math.minInt(c_int);
 pub const DELETE = 0x00010000;
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+/// Not documented. Windows 10 uses this from 1809 to 1909.
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
 pub const ERROR_SUCCESS = 0;
 pub const EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
+pub const E_INVALIDARG: HRESULT = @bitCast(@as(u32, 0x80070057));
+pub const HKEY_CURRENT_USER: HKEY = @ptrFromInt(0xFFFF_FFFF_8000_0001);
 pub const FILE_ATTRIBUTE_NORMAL = 0x80;
 pub const FILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000;
 pub const FILE_FLAG_OVERLAPPED = 0x40000000;
@@ -319,6 +326,7 @@ pub const QS_SENDMESSAGE = 0x0040;
 pub const STD_ERROR_HANDLE: DWORD = @bitCast(@as(i32, -12));
 pub const STD_INPUT_HANDLE: DWORD = @bitCast(@as(i32, -10));
 pub const STD_OUTPUT_HANDLE: DWORD = @bitCast(@as(i32, -11));
+pub const RRF_RT_REG_DWORD = 0x10;
 pub const S_OK = 0;
 pub const SEE_MASK_NOASYNC = 0x00000100;
 pub const SIZE_MAXIMIZED = 2;
@@ -408,6 +416,7 @@ pub const WM_RBUTTONDOWN = 0x0204;
 pub const WM_RBUTTONUP = 0x0205;
 pub const WM_SETCURSOR = 0x0020;
 pub const WM_SETFOCUS = 0x0007;
+pub const WM_SETTINGCHANGE = 0x001A;
 pub const WM_SIZE = 0x0005;
 pub const WM_SYSCHAR = 0x0106;
 pub const WM_SYSDEADCHAR = 0x0107;
@@ -830,8 +839,25 @@ pub const exp = struct {
             pExecInfo: *SHELLEXECUTEINFOW,
         ) callconv(.winapi) BOOL;
     };
+    pub const advapi32 = struct {
+        pub extern "advapi32" fn RegGetValueW(
+            hkey: HKEY,
+            lpSubKey: ?LPCWSTR,
+            lpValue: ?LPCWSTR,
+            dwFlags: DWORD,
+            pdwType: ?*DWORD,
+            pvData: ?*anyopaque,
+            pcbData: ?*DWORD,
+        ) callconv(.winapi) c_long;
+    };
     pub const dwmapi = struct {
         pub extern "dwmapi" fn DwmFlush() callconv(.winapi) HRESULT;
+        pub extern "dwmapi" fn DwmSetWindowAttribute(
+            hwnd: HWND,
+            dwAttribute: DWORD,
+            pvAttribute: *const anyopaque,
+            cbAttribute: DWORD,
+        ) callconv(.winapi) HRESULT;
     };
     pub const ntdll = struct {
         pub extern "ntdll" fn NtCreateFile(
