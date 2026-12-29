@@ -4,8 +4,8 @@
     python test/windows/theme.py [ghostty.exe]
 
 Checks the title bar and `theme = light:X,dark:Y` with each `window-theme`, at
-the start and after a reload. Only the standard library is needed. Exits with 1
-if a check failed.
+the start and after a reload, and what programs that ask for the color scheme
+are told. Only the standard library is needed. Exits with 1 if a check failed.
 
 This runs on a hidden desktop like keys.py. It leaves the settings of Windows
 alone, so a change between light and dark there has to be checked by hand. The
@@ -20,6 +20,7 @@ import tempfile
 import time
 import winreg
 
+import clipboard
 import close
 import config
 import keys
@@ -140,6 +141,33 @@ def errors_once(test, theme):
         test.ignored(f"errors are shown once for a reload to {scheme}")
 
 
+REPORTS = {"dark": "\x1b[?997;1n", "light": "\x1b[?997;2n"}
+
+
+def reports(window, checks, path, theme, start):
+    """What a program is told that asks for the color scheme, and one that
+    turned on mode 2031 to be told about changes."""
+    shell = clipboard.Test(window, checks)
+    test = Test(window, checks, path)
+    name = "with a light and a dark theme" if theme else "without a theme"
+    other = "light" if start == "dark" else "dark"
+
+    shell.print("\x1b[?996n")
+    shell.typed(f"{start} is the answer at the start {name}", REPORTS[start])
+    shell.print("\x1b[?2031h")
+    shell.typed("mode 2031 alone reports nothing", "")
+    for scheme in other, start:
+        test.write(f"{theme}window-theme = {scheme}\n")
+        test.reload()
+        test.scheme(f"a reload to {scheme} {name}", scheme)
+        # A reload also reports the color scheme from before it.
+        actual = window.typed()
+        checks.report(f"mode 2031 reports {scheme} last {name}",
+                      actual.endswith(REPORTS[scheme]), f": got {actual!r}")
+        shell.print("\x1b[?996n")
+        shell.typed(f"{scheme} is the answer after a reload {name}", REPORTS[scheme])
+
+
 def main(exe):
     checks = keys.Checks(None, False)
     system = system_scheme()
@@ -165,6 +193,13 @@ def main(exe):
             f.write("title = start\n")
         with close.open_window(exe, f"--config-file={path}") as window:
             variants_disagree(Test(window, checks, path), theme, directory)
+        theme = variants(directory)
+        for text in "", theme:
+            for scheme in "light", "dark":
+                with open(path, "w") as f:
+                    f.write(f"{text}window-theme = {scheme}\n")
+                with clipboard.open_window(exe, f"--config-file={path}") as window:
+                    reports(window, checks, path, text, scheme)
     print(f"{checks.failed} failed" if checks.failed else "all passed")
     return 1 if checks.failed else 0
 
