@@ -1036,19 +1036,26 @@ pub const Windows = struct {
         var it = try self.discover(alloc, desc);
 
         // The first font in the directory with Hangul is often Batang, which
-        // has black-and-white bitmaps at common sizes.
-        if (isHangul(desc.codepoint)) it.system_first = "malgun.ttf";
+        // has black-and-white bitmaps at common sizes. Symbols and Hanja in
+        // Korean text must not load it either, because the resolver asks
+        // loaded fonts for Hangul before it searches for one.
+        if (isKoreanText(desc.codepoint)) it.system_first = "malgun.ttf";
 
         return it;
     }
 
-    fn isHangul(cp: u32) bool {
+    /// Whether the codepoint is in a block that Korean text uses. Other
+    /// languages share the blocks of symbols and ideographs.
+    fn isKoreanText(cp: u32) bool {
         return switch (cp) {
             0x1100...0x11FF, // Hangul Jamo
-            0x3130...0x318F, // Hangul Compatibility Jamo
+            0x2000...0x26FF, // Punctuation and symbols
+            0x2E80...0x9FFF, // CJK symbols, Kana, Compatibility Jamo, Hanja
             0xA960...0xA97F, // Hangul Jamo Extended-A
-            0xAC00...0xD7A3, // Hangul Syllables
-            0xD7B0...0xD7FF, // Hangul Jamo Extended-B
+            0xAC00...0xD7FF, // Hangul Syllables, Jamo Extended-B
+            0xF900...0xFAFF, // CJK Compatibility Ideographs
+            0xFE30...0xFE4F, // CJK Compatibility Forms
+            0xFF00...0xFFEF, // Halfwidth and Fullwidth Forms
             => true,
             else => false,
         };
