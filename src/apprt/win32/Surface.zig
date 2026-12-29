@@ -87,7 +87,14 @@ windowed: ?struct {
     /// The placement of a window that is snapped to a side of the screen only
     /// has where it was before that.
     rect: windows.RECT,
+
+    /// The scale that both of them are for.
+    scale: f32,
 } = null,
+
+/// The window is being placed, which can change its size and its scale several
+/// times. The core only gets to know the result, in `placed`.
+placing: bool = false,
 
 core_surface: CoreSurface,
 
@@ -766,6 +773,8 @@ pub fn toggleFullscreen(self: *Self) !void {
 
     if (self.windowed) |windowed| {
         self.windowed = null;
+        self.placing = true;
+        defer self.placed();
         _ = user32.SetWindowLongPtrW(
             hwnd,
             windows.GWL_STYLE,
@@ -774,19 +783,30 @@ pub fn toggleFullscreen(self: *Self) !void {
         if (!user32.SetWindowPlacement(hwnd, &windowed.placement).toBool())
             return windows.unexpectedError(windows.GetLastError());
 
+        // The scale is now the one of the monitor that the window went back to.
+        // If that one changed in the meantime, the window has to follow.
+        var rect = windowed.rect;
+        const ratio = self.content_scale.x / windowed.scale;
+        if (ratio != 1) {
+            var placement = windowed.placement;
+            const normal = &placement.rcNormalPosition;
+
+            // A snapped window depends on the size of the monitor instead.
+            const snapped = rect.right - rect.left != normal.right - normal.left or
+                rect.bottom - rect.top != normal.bottom - normal.top;
+            if (!snapped) rect = message.scaledRect(rect, ratio);
+            normal.* = message.scaledRect(normal.*, ratio);
+            if (!user32.SetWindowPlacement(hwnd, &placement).toBool())
+                return windows.unexpectedError(windows.GetLastError());
+        }
+
         const flags: windows.UINT = windows.SWP_NOZORDER |
             windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED;
         const maximized = windowed.placement.showCmd == windows.SW_SHOWMAXIMIZED;
-        const rect = windowed.rect;
-        if (!user32.SetWindowPos(
-            hwnd,
-            null,
-            rect.left,
-            rect.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
+        try self.setRect(
+            rect,
             if (maximized) flags | windows.SWP_NOMOVE | windows.SWP_NOSIZE else flags,
-        ).toBool()) return windows.unexpectedError(windows.GetLastError());
+        );
         return;
     }
 
@@ -799,30 +819,19 @@ pub fn toggleFullscreen(self: *Self) !void {
     if (!user32.GetWindowRect(hwnd, &windowed_rect).toBool())
         return windows.unexpectedError(windows.GetLastError());
 
-    var monitor: windows.MONITORINFO = undefined;
-    monitor.cbSize = @sizeOf(windows.MONITORINFO);
-    if (!user32.GetMonitorInfoW(
-        user32.MonitorFromWindow(hwnd, windows.MONITOR_DEFAULTTONEAREST) orelse
-            return error.NoMonitor,
-        &monitor,
-    ).toBool()) return windows.unexpectedError(windows.GetLastError());
+    const rect = try self.monitorRect();
 
-    self.windowed = .{ .placement = placement, .rect = windowed_rect };
+    self.windowed = .{
+        .placement = placement,
+        .rect = windowed_rect,
+        .scale = self.content_scale.x,
+    };
     _ = user32.SetWindowLongPtrW(
         hwnd,
         windows.GWL_STYLE,
         style & ~@as(isize, windows.WS_OVERLAPPEDWINDOW),
     );
-    const rect = monitor.rcMonitor;
-    if (!user32.SetWindowPos(
-        hwnd,
-        null,
-        rect.left,
-        rect.top,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-        windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED,
-    ).toBool()) return windows.unexpectedError(windows.GetLastError());
+    try self.setRect(rect, windows.SWP_NOOWNERZORDER | windows.SWP_FRAMECHANGED);
 }
 
 /// The size is null when there is nothing to show, such as when minimized.
@@ -830,7 +839,7 @@ fn sizeChanged(self: *Self, size_: ?apprt.SurfaceSize) void {
     // The size goes first so that a restored window is drawn at its new size.
     if (size_) |size| {
         self.size = size;
-        self.core_surface.sizeCallback(size) catch |err| {
+        if (!self.placing) self.core_surface.sizeCallback(size) catch |err| {
             log.warn("error in size callback err={}", .{err});
         };
     }
@@ -846,29 +855,55 @@ fn contentScale(dpi: windows.UINT) apprt.ContentScale {
 
 /// The window moved to a monitor with another DPI, or its monitor got one.
 fn dpiChanged(self: *Self, wparam: windows.WPARAM, lparam: windows.LPARAM) void {
-    // The core asks for the scale while it handles the change.
     self.content_scale = contentScale(@as(u16, @truncate(wparam)));
-    self.core_surface.contentScaleCallback(self.content_scale) catch |err| {
+
+    // Whoever is placing the window knows better where it goes.
+    if (self.placing) return;
+
+    self.placing = true;
+    defer self.placed();
+
+    const suggested: *const windows.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
+    const rect = if (self.windowed == null) suggested.* else self.monitorRect() catch |err| {
+        log.warn("failed to find the monitor err={}", .{err});
+        return;
+    };
+    self.setRect(rect, windows.SWP_NOZORDER | windows.SWP_NOACTIVATE) catch |err| {
+        log.warn("failed to resize window err={}", .{err});
+    };
+}
+
+/// Tell the core about the scale and the size that the window ended up with.
+fn placed(self: *Self) void {
+    self.placing = false;
+    self.core_surface.contentScaleAndSizeCallback(self.content_scale, self.size) catch |err| {
         log.warn("error in content scale callback err={}", .{err});
     };
-
-    // A fullscreen window covers its monitor already, and the suggested rect
-    // would scale it past that.
-    if (self.windowed == null) {
-        const rect: *const windows.RECT = @ptrFromInt(@as(usize, @bitCast(lparam)));
-        if (!user32.SetWindowPos(
-            self.hwnd,
-            null,
-            rect.left,
-            rect.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            windows.SWP_NOZORDER | windows.SWP_NOACTIVATE,
-        ).toBool()) log.warn("failed to resize window err={}", .{windows.GetLastError()});
-    }
-
-    // There is no WM_SIZE if the size stays the same.
     self.updateImeCursor();
+}
+
+/// The whole monitor that the window is on.
+fn monitorRect(self: *const Self) !windows.RECT {
+    var monitor: windows.MONITORINFO = undefined;
+    monitor.cbSize = @sizeOf(windows.MONITORINFO);
+    if (!user32.GetMonitorInfoW(
+        user32.MonitorFromWindow(self.hwnd, windows.MONITOR_DEFAULTTONEAREST) orelse
+            return error.NoMonitor,
+        &monitor,
+    ).toBool()) return windows.unexpectedError(windows.GetLastError());
+    return monitor.rcMonitor;
+}
+
+fn setRect(self: *const Self, rect: windows.RECT, flags: windows.UINT) !void {
+    if (!user32.SetWindowPos(
+        self.hwnd,
+        null,
+        rect.left,
+        rect.top,
+        rect.right - rect.left,
+        rect.bottom - rect.top,
+        flags,
+    ).toBool()) return windows.unexpectedError(windows.GetLastError());
 }
 
 pub fn focusChanged(self: *Self, focused: bool) void {

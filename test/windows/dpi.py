@@ -54,6 +54,19 @@ def shell(path):
     keys.record(path)
 
 
+def monitors():
+    rects = []
+
+    @c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+    def add(_monitor, _dc, rect, _param):
+        rect = rect.contents
+        rects.append((rect.left, rect.top, rect.right, rect.bottom))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, add, 0)
+    return rects
+
+
 class Test:
     def __init__(self, window, checks):
         self.window, self.checks = window, checks
@@ -105,7 +118,7 @@ def proportional(test, base):
     """Like a move to a monitor with another scale."""
     left, top, right, bottom = test.rect()
     start = test.grid
-    for step, dpi in enumerate((144, 192, 96, base), 1):
+    for step, dpi in enumerate((144, 192, 96, 168, 240, 216, base), 1):
         name = f"to {dpi} DPI"
         x, y = left + 10 * (step % 4), top + 10 * (step % 4)
         suggested = (x, y, x + round((right - left) * dpi / base),
@@ -156,6 +169,44 @@ def fullscreen(test, base):
     test.equal("fullscreen ends where it started", test.rect(), windowed)
 
 
+def leaves_scaled(test, base):
+    """The scale of the monitor changes while the window is fullscreen."""
+    left, top, right, bottom = test.rect()
+    start, dpi = test.grid, base * 8 // 5
+    test.closer.press(ENTER, CTRL)
+    test.resizes()
+    test.dpi_changed(dpi, test.rect())
+    before = test.grid
+    test.closer.press(ENTER, CTRL)
+    sizes = test.resizes()
+    expected = (left, top, left + (right - left) * dpi // base,
+                top + (bottom - top) * dpi // base)
+    test.equal("a higher DPI in fullscreen scales the window after it", test.rect(), expected)
+    test.about("a higher DPI in fullscreen: columns and rows follow", start)
+    test.one_resize("leaving fullscreen with a higher DPI", before, sizes)
+    test.dpi_changed(base, (left, top, right, bottom))
+
+
+def other_monitor(test, base):
+    """A fullscreen window arrives on another monitor in its old size."""
+    test.closer.press(ENTER, CTRL)
+    test.resizes()
+    here = test.rect()
+    others = [rect for rect in monitors() if rect != here]
+    if others:
+        left, top, right, bottom = there = others[0]
+        # Any larger, and most of the window would still be on the first one.
+        user32.SetWindowPos(test.window.hwnd, None, left, top, (right - left) // 2,
+                            (bottom - top) // 2, SWP_NOZORDER | SWP_NOACTIVATE)
+        test.dpi_changed(base * 8 // 5, here)
+        test.equal("fullscreen covers the monitor that it moves to", test.rect(), there)
+        test.dpi_changed(base, here)
+    else:
+        print("skip fullscreen on another monitor: there is only one")
+    test.closer.press(ENTER, CTRL)
+    test.resizes()
+
+
 def main(exe):
     user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
     shell_args = (os.path.abspath(__file__), "--shell")
@@ -170,6 +221,8 @@ def main(exe):
         proportional(test, base)
         same_rect(test, base, "windowed")
         fullscreen(test, base)
+        leaves_scaled(test, base)
+        other_monitor(test, base)
 
         window.typed()
         test.closer.press(ENTER, ())
