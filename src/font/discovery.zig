@@ -1448,3 +1448,35 @@ test "windows" {
     defer face.deinit();
     try testing.expect(face.hasCodepoint('A', null));
 }
+
+test "windows hangul fallback" {
+    if (options.backend != .freetype_windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    var win = try Windows.init(lib);
+    defer win.deinit();
+
+    // Windows Server doesn't always have Malgun Gothic.
+    {
+        var it = try win.discover(alloc, .{ .family = "Malgun Gothic" });
+        defer it.deinit();
+        var face = (try it.next()) orelse return error.SkipZigTest;
+        face.deinit();
+    }
+
+    var collection: Collection = .init();
+    defer collection.deinit(alloc);
+
+    var it = try win.discoverFallback(alloc, &collection, .{ .codepoint = '가' });
+    defer it.deinit();
+
+    var face = (try it.next()) orelse return error.TestFontNotFound;
+    defer face.deinit();
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("Malgun Gothic", try face.name(&buf));
+}
