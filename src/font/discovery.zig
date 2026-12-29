@@ -1033,7 +1033,32 @@ pub const Windows = struct {
         desc: Descriptor,
     ) !DiscoverIterator {
         _ = collection;
-        return self.discover(alloc, desc);
+        var it = try self.discover(alloc, desc);
+
+        // The first font in the directory with Hangul is often Batang, which
+        // has black-and-white bitmaps at common sizes. Symbols and Hanja in
+        // Korean text must not load it either, because the resolver asks
+        // loaded fonts for Hangul before it searches for one.
+        if (isKoreanText(desc.codepoint)) it.system_first = "malgun.ttf";
+
+        return it;
+    }
+
+    /// Whether the codepoint is in a block that Korean text uses. Other
+    /// languages share the blocks of symbols and ideographs.
+    fn isKoreanText(cp: u32) bool {
+        return switch (cp) {
+            0x1100...0x11FF, // Hangul Jamo
+            0x2000...0x26FF, // Punctuation and symbols
+            0x2E80...0x9FFF, // CJK symbols, Kana, Compatibility Jamo, Hanja
+            0xA960...0xA97F, // Hangul Jamo Extended-A
+            0xAC00...0xD7FF, // Hangul Syllables, Jamo Extended-B
+            0xF900...0xFAFF, // CJK Compatibility Ideographs
+            0xFE30...0xFE4F, // CJK Compatibility Forms
+            0xFF00...0xFFEF, // Halfwidth and Fullwidth Forms
+            => true,
+            else => false,
+        };
     }
 
     pub const DiscoverIterator = struct {
@@ -1046,6 +1071,9 @@ pub const Windows = struct {
         iter: ?std.Io.Dir.Iterator,
         system_path: ?[:0]const u8,
         user_path: ?[:0]const u8,
+
+        /// File in the system fonts directory to try before all others.
+        system_first: ?[]const u8 = null,
 
         const State = enum { system, user, done };
 
@@ -1076,6 +1104,10 @@ pub const Windows = struct {
                                 continue;
                             };
                             self.iter = self.dir.?.iterate();
+
+                            if (self.system_first) |name| {
+                                if (try self.tryMatch(name)) |face| return face;
+                            }
                         },
                         .user => {
                             const path = self.userFontsPath() orelse {
@@ -1447,4 +1479,36 @@ test "windows" {
     var face = (try it.next()) orelse return error.TestFontNotFound;
     defer face.deinit();
     try testing.expect(face.hasCodepoint('A', null));
+}
+
+test "windows hangul fallback" {
+    if (options.backend != .freetype_windows) return error.SkipZigTest;
+
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var lib = try Library.init(alloc);
+    defer lib.deinit();
+
+    var win = try Windows.init(lib);
+    defer win.deinit();
+
+    // Windows Server doesn't always have Malgun Gothic.
+    {
+        var it = try win.discover(alloc, .{ .family = "Malgun Gothic" });
+        defer it.deinit();
+        var face = (try it.next()) orelse return error.SkipZigTest;
+        face.deinit();
+    }
+
+    var collection: Collection = .init();
+    defer collection.deinit(alloc);
+
+    var it = try win.discoverFallback(alloc, &collection, .{ .codepoint = '가' });
+    defer it.deinit();
+
+    var face = (try it.next()) orelse return error.TestFontNotFound;
+    defer face.deinit();
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("Malgun Gothic", try face.name(&buf));
 }
