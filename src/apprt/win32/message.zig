@@ -40,6 +40,25 @@ test clientSize {
     try testing.expectEqual(null, clientSize(windows.SIZE_RESTORED, 0x0320_0000));
 }
 
+/// The top left corner stays where it is.
+pub fn scaledRect(rect: windows.RECT, ratio: f32) windows.RECT {
+    const width: f32 = @floatFromInt(rect.right - rect.left);
+    const height: f32 = @floatFromInt(rect.bottom - rect.top);
+    return .{
+        .left = rect.left,
+        .top = rect.top,
+        .right = rect.left + @as(c_long, @intFromFloat(@round(width * ratio))),
+        .bottom = rect.top + @as(c_long, @intFromFloat(@round(height * ratio))),
+    };
+}
+
+test scaledRect {
+    try std.testing.expectEqual(
+        windows.RECT{ .left = -100, .top = 50, .right = 860, .bottom = 770 },
+        scaledRect(.{ .left = -100, .top = 50, .right = 700, .bottom = 650 }, 1.2),
+    );
+}
+
 /// Convert text from the core for Win32. The core doesn't guarantee valid
 /// UTF-8, so invalid parts become U+FFFD.
 pub fn utf16Alloc(alloc: Allocator, text: []const u8) Allocator.Error![:0]u16 {

@@ -3827,6 +3827,19 @@ pub fn scrollCallback(
 /// This is called when the content scale of the surface changes. The surface
 /// can then update any DPI-sensitive state.
 pub fn contentScaleCallback(self: *Surface, content_scale: apprt.ContentScale) !void {
+    try self.contentScaleAndSizeCallback(content_scale, .{
+        .width = self.size.screen.width,
+        .height = self.size.screen.height,
+    });
+}
+
+/// Like `contentScaleCallback` and `sizeCallback` in one, for when both change
+/// at once. The shell never gets a grid of the new scale in the old size.
+pub fn contentScaleAndSizeCallback(
+    self: *Surface,
+    content_scale: apprt.ContentScale,
+    surface_size: apprt.SurfaceSize,
+) !void {
     // Crash metadata in case we crash in here
     crash.sentry.thread_state = self.crashThreadState();
     defer crash.sentry.thread_state = null;
@@ -3845,10 +3858,12 @@ pub fn contentScaleCallback(self: *Surface, content_scale: apprt.ContentScale) !
 
     // If our DPI didn't actually change, save a lot of work by doing nothing.
     if (size.xdpi == self.font_size.xdpi and size.ydpi == self.font_size.ydpi) {
-        return;
+        return self.sizeCallback(surface_size);
     }
 
-    try self.setFontSize(size);
+    // The new font size already sends the size to the shell, so the screen and
+    // the padding have to be right before that.
+    self.size.screen = .{ .width = surface_size.width, .height = surface_size.height };
 
     // Update our padding which is dependent on DPI. We only do this for
     // unbalanced padding since balanced padding is not dependent on DPI.
@@ -3856,9 +3871,13 @@ pub fn contentScaleCallback(self: *Surface, content_scale: apprt.ContentScale) !
         self.size.padding = self.config.scaledPadding(x_dpi, y_dpi);
     }
 
+    // The size has to reach the renderer and the shell even without the font.
+    const font_result = self.setFontSize(size);
+
     // Force a resize event because the change in padding will affect
     // pixel-level changes to the renderer and viewport.
     try self.resize(self.size.screen);
+    try font_result;
 }
 
 /// Returns true if mouse reporting is enabled both in the config and
