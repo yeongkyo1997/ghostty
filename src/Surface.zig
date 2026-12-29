@@ -705,7 +705,11 @@ pub fn init(
         errdefer io_mailbox.deinit(alloc);
 
         // Termio.init takes ownership of the config only on success.
-        var io_config = try termio.Termio.DerivedConfig.init(alloc, config);
+        var io_config = try termio.Termio.DerivedConfig.init(
+            alloc,
+            config,
+            self.config_conditional_state,
+        );
         errdefer io_config.deinit();
 
         try termio.Termio.init(&self.io, alloc, .{
@@ -1903,7 +1907,11 @@ pub fn updateConfig(
     errdefer renderer_message.deinit();
     var termio_config_ptr = try self.alloc.create(termio.Termio.DerivedConfig);
     errdefer self.alloc.destroy(termio_config_ptr);
-    termio_config_ptr.* = try termio.Termio.DerivedConfig.init(self.alloc, config);
+    termio_config_ptr.* = try termio.Termio.DerivedConfig.init(
+        self.alloc,
+        config,
+        self.config_conditional_state,
+    );
     errdefer termio_config_ptr.deinit();
 
     _ = self.renderer_thread.mailbox.push(global.io(), renderer_message, .{ .forever = {} });

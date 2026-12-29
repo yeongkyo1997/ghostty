@@ -200,6 +200,8 @@ pub const DerivedConfig = struct {
     pub fn init(
         alloc_gpa: Allocator,
         config: *const configpkg.Config,
+        // The state in the config is only current if the config depends on it.
+        conditional_state: configpkg.ConditionalState,
     ) !DerivedConfig {
         var arena = ArenaAllocator.init(alloc_gpa);
         errdefer arena.deinit();
@@ -234,7 +236,7 @@ pub const DerivedConfig = struct {
             .enquiry_response = try alloc.dupe(u8, config.@"enquiry-response"),
             .xt_checksum_report = config.@"vt-xt-checksum-report",
             .xt_checksum_extension = xtChecksumFlags(config.@"vt-xt-checksum-extension"),
-            .conditional_state = config._conditional_state,
+            .conditional_state = conditional_state,
 
             // This has to be last so that we copy AFTER the arena allocations
             // above happen (Zig assigns in order).
