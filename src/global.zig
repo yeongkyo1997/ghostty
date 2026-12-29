@@ -401,6 +401,9 @@ pub const GlobalState = struct {
         /// Whether to log to macOS's unified logging. Enabled by default
         /// on macOS.
         macos: bool = builtin.target.os.tag.isDarwin(),
+        /// Whether to log to the Windows debugger output, which DebugView
+        /// and debuggers show. Enabled by default on Windows.
+        windows: bool = builtin.target.os.tag == .windows,
     };
 
     /// Asserts that `self.io_impl` has been initialized.

@@ -160,6 +160,16 @@ fn logFn(
         );
     }
 
+    // On Windows, we send logs to the debugger output. DebugView or a
+    // debugger shows them, but only the ones sent while it is running.
+    windows: {
+        if (comptime builtin.target.os.tag != .windows) break :windows;
+        if (!global.logging().windows) break :windows;
+
+        const prefix = if (scope == .default) ": " else "(" ++ @tagName(scope) ++ "): ";
+        internal_os.windows.debugLog(level.asText() ++ prefix ++ format, args);
+    }
+
     stderr: {
         // don't log debug messages to stderr unless we are a debug build
         if (comptime builtin.mode != .debug and level == .debug) break :stderr;
