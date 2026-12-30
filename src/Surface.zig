@@ -2236,11 +2236,12 @@ fn resolvePathForOpening(
         };
 
         const resolved = try std.fs.path.resolve(self.alloc, &.{ terminal_pwd, path });
+        errdefer self.alloc.free(resolved);
 
-        std.Io.Dir.accessAbsolute(global.io(), resolved, .{}) catch {
+        if (!try internal_os.pathExists(self.alloc, resolved)) {
             self.alloc.free(resolved);
             return null;
-        };
+        }
 
         return resolved;
     }

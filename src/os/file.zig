@@ -130,6 +130,55 @@ pub fn randomTmpPath(
     );
 }
 
+/// Whether something exists at the absolute path. Unlike with
+/// `std.Io.Dir.accessAbsolute`, the path can be any text: on Windows, that
+/// panics in debug builds if the path has characters that no file name can
+/// have, such as the ones of a URL.
+pub fn pathExists(
+    allocator: std.mem.Allocator,
+    path: []const u8,
+) std.mem.Allocator.Error!bool {
+    if (comptime builtin.os.tag != .windows) {
+        std.Io.Dir.accessAbsolute(global.io(), path, .{}) catch return false;
+        return true;
+    }
+
+    const path_w = std.unicode.wtf8ToWtf16LeAllocZ(allocator, path) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.InvalidWtf8 => return false,
+    };
+    defer allocator.free(path_w);
+    return windows.exp.kernel32.GetFileAttributesW(path_w) !=
+        std.os.windows.INVALID_FILE_ATTRIBUTES;
+}
+
+test pathExists {
+    const testing = std.testing;
+    const alloc = testing.allocator;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "한글 a.txt", .data = "" });
+    const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", alloc);
+    defer alloc.free(dir);
+    try testing.expect(try pathExists(alloc, dir));
+
+    const cases = [_]struct { []const u8, bool }{
+        .{ "한글 a.txt", true },
+        .{ "b.txt", false },
+        .{ "no/b.txt", false },
+        .{ "https://example.com/a?b=c", false },
+        .{ "a?b*c.txt", false },
+        .{ &@as([300]u8, @splat('a')), false },
+        .{ "\xFF", false },
+    };
+    for (cases) |case| {
+        const path = try std.fs.path.resolve(alloc, &.{ dir, case[0] });
+        defer alloc.free(path);
+        try testing.expectEqual(case[1], try pathExists(alloc, path));
+    }
+}
+
 test randomBasename {
     const testing = std.testing;
 
