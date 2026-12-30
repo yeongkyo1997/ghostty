@@ -7,6 +7,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | --- | --- | --- |
 | `zig build test -Dapp-runtime=win32 -Dtest-filter=apprt.win32 --summary failures` | 1 min | While working. The filter matches test names, which start with the path of the file |
 | `zig build -Dapp-runtime=win32` | 1 min | Compiles `Surface.zig` and `App.zig` too, which the unit tests may not. Writes `zig-out/bin/ghostty.exe` |
+| `python test/windows/build_commit.py <commit>` | 4 min | To run the window tests against another commit. Prints the path of its `ghostty.exe`, which they take as an argument. The working tree stays as it is, and a commit that was built before takes a second |
 | `python test/windows/keys.py` | 10 s | After building, for any change to keyboard input |
 | `python test/windows/close.py` | 20 s | After building, for any change to closing the window or to dialogs |
 | `python test/windows/clipboard.py` | 1 min | After building, for any change to the clipboard or its dialogs. Leaves the clipboard of the user alone. Fails with "access denied" while the screen is locked |
