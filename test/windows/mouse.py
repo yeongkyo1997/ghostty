@@ -4,12 +4,16 @@
     python test/windows/mouse.py [ghostty.exe]
 
 Checks what clicks and drags select, what the wheel scrolls, what a program
-that asked for the mouse gets, and the shape of the cursor. Only the standard
+that asked for the mouse gets, the shape of the cursor, and that dangerous links
+don't open. Only the standard
 library is needed. Exits with 1 if a check failed.
 
 This runs in a window station of its own like clipboard.py, because it copies
 what is selected to see it. There is no real mouse there, so the messages are
 made up. Dragging and hovering with a real one has to be checked by hand.
+
+Only clicks links that Ghostty has to refuse. One that it allows would open in
+the browser of the user, so that has to be checked by hand too.
 """
 
 import argparse
@@ -112,6 +116,18 @@ class Test(clipboard.Test):
         self.click(self.at(2, 0), 3)
         time.sleep(0.2)
         return clipboard.get_text()
+
+    def hold_ctrl(self, held):
+        state = (c.c_ubyte * 256)()
+        if held:
+            for vk in keys.CTRL:
+                state[vk] = 0x80
+        user32.SetKeyboardState(state)
+
+    def log(self):
+        with open(os.path.join(os.path.dirname(self.window.output), "log"),
+                  encoding="utf-8", errors="replace") as f:
+            return f.read()
 
     def cursor(self, name, expected, hit=HTCLIENT):
         user32.SendMessageW(self.window.hwnd, WM_SETCURSOR, self.window.hwnd,
@@ -250,19 +266,40 @@ def shapes(test):
     # once. Holding a button prevents that.
     test.pause()
     test.window.focus(True)
-    state = (c.c_ubyte * 256)()
-    for vk in keys.CTRL:
-        state[vk] = 0x80
-    user32.SetKeyboardState(state)
+    test.hold_ctrl(True)
     test.down(test.at(10, 0))
     test.shape("a link has the hand with Ctrl", HAND)
     test.move(test.at(1, 0))
     test.shape("the text next to it doesn't", IBEAM)
-    user32.SetKeyboardState((c.c_ubyte * 256)())
+    test.hold_ctrl(False)
     test.print("\x1b]22;pointer\x1b\\")
     test.shape("the program changes the cursor", HAND)
     test.up(test.at(1, 0))
     test.cursor("the frame keeps its cursor", SIZEWE, HTRIGHT)
+
+
+def links(test):
+    # None of these exist, so nothing happens if one does open.
+    for name, kind, url in [
+        ("a file", "osc8", "file:///C:/ghostty-no-such.txt"),
+        ("a local path", "osc8", "C:/ghostty-no-such.txt"),
+        ("a UNC path", "osc8", "\\\\127.0.0.1\\ghostty-no-such\\a.txt"),
+        ("another app", "osc8", "ghostty-no-such:a"),
+        ("a file in the text", "unknown", "file:///C:/ghostty-no-such.txt"),
+        ("a path in the text that can't exist", "unknown", "./ghostty-no-such?a.txt"),
+    ]:
+        test.print("\x1b[2J\x1b[H" + (
+            url if kind == "unknown" else f"\x1b]8;;{url}\x1b\\a link\x1b]8;;\x1b\\"))
+        test.window.focus(True)
+        before = len(test.log())
+        test.hold_ctrl(True)
+        test.click(test.at(3, 0))
+        refused = keys.wait_for(
+            lambda: f"refused to open a link kind={kind}" in test.log()[before:], 2)
+        test.hold_ctrl(False)
+        test.checks.report(f"a link to {name} is refused", refused)
+        test.checks.report("and the core doesn't open it",
+                           "falling back to default opener" not in test.log()[before:])
 
 
 def main(exe):
@@ -274,7 +311,7 @@ def main(exe):
         (os.path.abspath(__file__), "--shell"),
     ) as window:
         test = Test(window, checks)
-        for run in (selects, scrolls, reports, shapes):
+        for run in (selects, scrolls, reports, shapes, links):
             run(test)
         test.checks.report("the window still works", test.closer.stays_open())
     print(f"{checks.failed} failed" if checks.failed else "all passed")
