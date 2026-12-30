@@ -61,8 +61,8 @@ its errors. The top of the file says how to run it and what it can't check.
 ## mouse.py
 
 Selects, scrolls, and clicks in a real Ghostty window, and checks what a
-program gets and the shape of the cursor. The top of the file says how to run
-it and what it can't check.
+program gets, the shape of the cursor, and that dangerous links don't open. The
+top of the file says how to run it and what it can't check.
 
 ## resize.py
 

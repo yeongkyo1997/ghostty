@@ -11,7 +11,7 @@ The win32 app runtime isn't the default on Windows, so every command needs
 | `python test/windows/close.py` | 20 s | After building, for any change to closing the window or to dialogs |
 | `python test/windows/clipboard.py` | 1 min | After building, for any change to the clipboard or its dialogs. Leaves the clipboard of the user alone. Fails with "access denied" while the screen is locked |
 | `python test/windows/config.py` | 30 s | After building, for any change to reloading the configuration or to dialogs |
-| `python test/windows/mouse.py` | 40 s | After building, for any change to the mouse. Has the limits of `clipboard.py`, so don't run both at a time |
+| `python test/windows/mouse.py` | 1 min | After building, for any change to the mouse or to opening links. Has the limits of `clipboard.py`, so don't run both at a time |
 | `python test/windows/resize.py` | 1 min | After building, for any change to the size of the window or the terminal |
 | `python test/windows/dpi.py` | 15 s | After building, for any change to the DPI or the content scale. Leaves the display settings alone |
 | `python test/windows/theme.py` | 40 s | After building, for any change to the color scheme, the title bar, or reloading the configuration. Leaves the settings of Windows alone |

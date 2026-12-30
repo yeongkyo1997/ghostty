@@ -533,6 +533,9 @@ pub const exp = struct {
             dwFlagsAndAttributes: DWORD,
             hTemplateFile: ?HANDLE,
         ) callconv(.winapi) HANDLE;
+        pub extern "kernel32" fn GetFileAttributesW(
+            lpFileName: LPCWSTR,
+        ) callconv(.winapi) DWORD;
         pub extern "kernel32" fn CreateNamedPipeW(
             lpName: LPCWSTR,
             dwOpenMode: DWORD,
