@@ -2843,7 +2843,7 @@ const TestTermio = if (builtin.target.os.tag != .windows) void else struct {
         errdefer exec.deinit();
         var mailbox = try termio.Mailbox.initSPSC(alloc);
         errdefer mailbox.deinit(alloc);
-        var io_config = try termio.Termio.DerivedConfig.init(alloc, &self.config);
+        var io_config = try termio.Termio.DerivedConfig.init(alloc, &self.config, .{});
         errdefer io_config.deinit();
 
         try termio.Termio.init(&self.io, alloc, .{
