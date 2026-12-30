@@ -35,6 +35,12 @@ The ghostty_info call verifies the DLL loads and the CRT is initialized.
 Before the fix, loading the DLL would crash with "access violation writing
 0x0000000000000024".
 
+## build_commit.py
+
+Builds the `ghostty.exe` of another commit and prints its path, which the tests
+below take as an argument. The working tree stays as it is. The top of the file
+says how to run it.
+
 ## keys.py
 
 Types AltGr and dead keys in a real Ghostty window and checks what the shell
